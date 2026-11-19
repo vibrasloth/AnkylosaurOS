@@ -8,6 +8,7 @@ mod boot;
 mod drivers;
 mod mm;
 mod multiboot;
+mod net;
 mod shell;
 
 use core::panic::PanicInfo;
@@ -82,6 +83,8 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
     }
     if nics == 0 {
         println!("net: no PCnet controllers found");
+    } else {
+        net::init();
     }
 
     shell::run()
@@ -91,7 +94,9 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
 /// service the NICs.
 pub fn idle() {
     drivers::sc520::watchdog_feed();
-    drivers::pcnet::idle_poll();
+    let owned = net::owned_nic();
+    net::poll();
+    drivers::pcnet::idle_poll(owned);
 }
 
 #[panic_handler]

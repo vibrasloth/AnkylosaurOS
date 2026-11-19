@@ -22,6 +22,19 @@ Handy commands: `mem` (memory map, frames, paging, heap), `peek`/`poke` (memory)
 `in`/`out` (I/O ports), and `crash int3|ud|gp|div0|null|wp|overflow` to show the fault
 reporting.
 
+## Networking
+
+The stack (smoltcp) runs on one interface, eth0 by default, configured by DHCP. Override it
+on the kernel command line (the `APPEND` line in `tools/pxe/pxelinux.cfg`):
+
+```
+APPEND elanos.elf netif=eth1 ip=192.168.1.50/24,192.168.1.1
+```
+
+In QEMU, `cargo qemu` forwards host port 4501 to the guest's web server:
+`curl http://127.0.0.1:4501/` (change with `HTTP_PORT=...`). Shell: `ifconfig`,
+`ip dhcp | ip <addr/len> [gw]`, `ping <ip> [count]`, `netstat`, `nic`, `arping`.
+
 ## Running on the board
 
 **Serial console:** a null-modem cable to the DB9, then `picocom -b 19200 /dev/ttyUSB0`
@@ -58,6 +71,9 @@ Boot the **release** (board) build over PXE, then run:
 | `pci` | SC520 host bridge `1022:3000` + three `1022:2000` PCnet NICs (plus whatever is in the PCI slot) |
 | `nic` | eth0–eth2 as **Am79C973 PCnet-FAST III** (id `0x2625`), MACs matching the case label |
 | `arping eth0 <router-ip> <unused-ip-on-your-LAN>` | reply with the router's MAC; repeat on eth1/eth2 with a cable moved over |
+| `ifconfig` (a few seconds after boot) | a DHCP lease from your router |
+| `ping <router-ip>` / `ping <board-ip>` from the PC | replies both ways |
+| browse to `http://<board-ip>/` | status page; the LED links switch the error LED |
 
 ## Roadmap
 
@@ -67,5 +83,5 @@ Boot the **release** (board) build over PXE, then run:
 4. 🔧 SC520 MMCR: error LED, watchdog, GPIO, GP timer 2, reset (written; needs hardware testing)
 5. ✅ Serial shell: line editor, history, completion, peek/poke/in/out
 6. ✅ PCI + Am79C973 (pcnet) driver: `pci`, `nic`, `arping`
-7. Networking via smoltcp: ping, HTTP status page
+7. ✅ Networking via smoltcp: DHCP/static, ping both ways, HTTP status page with LED control
 8. ATA PIO driver for the CF card, FAT16 config

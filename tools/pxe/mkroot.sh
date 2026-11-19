@@ -13,5 +13,7 @@ SYSLINUX=/usr/lib/syslinux/bios
 mkdir -p "$ROOT/pxelinux.cfg"
 cp "$SYSLINUX"/{pxelinux.0,ldlinux.c32,mboot.c32,libcom32.c32} "$ROOT/"
 cp tools/pxe/pxelinux.cfg "$ROOT/pxelinux.cfg/default"
-cp "$KERNEL" "$ROOT/elanos.elf"
+# Strip debug info for the download (the board only loads the code; keep the unstripped
+# ELF in target/ for addr2line).
+objcopy --strip-debug "$KERNEL" "$ROOT/elanos.elf"
 echo "$ROOT"

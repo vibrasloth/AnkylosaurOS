@@ -80,6 +80,17 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   costs at most 10 ms.
 - QEMU emulates the Am79C970A (chip id 0x2621); the board has the Am79C973 (0x2625).
   slirp answers ARP for 10.0.2.2 (gateway) and 10.0.2.3 (DNS): `arping eth0 10.0.2.2 10.0.2.15`.
+- Network stack (src/net/): smoltcp 0.14 (no default features). One `Interface` on the NIC
+  chosen by cmdline `netif=` (default eth0), DHCP or `ip=a.b.c.d/nn,gw`. `net::poll()` runs
+  from `crate::idle()`; it locks `NICS` only around `iface.poll` so services (HTTP status page)
+  can read NIC stats. Commands that wait (`ping`) hold the `NET` lock and poll the stack
+  themselves. TX is zero-copy via `Nic::transmit_with`; RX copies out of the DMA buffer.
+- HTTP server: 3 sockets listening on :80 (TIME-WAIT tolerance). Don't use `may_recv()` to
+  detect a departed client: it's false in SYN-RECEIVED. Check for `State::CloseWait`.
+- QEMU: host port 4501 → guest :80 on eth0 (`HTTP_PORT` env). Test with curl while the kernel
+  runs in the background. smoltcp answers ICMP echo itself; slirp answers ping to 10.0.2.2.
+- `mkroot.sh` strips debug info from the served kernel (6.5 MB → ~220 KB); use the
+  unstripped `target/i486-none/release/elanos` for `addr2line`.
 - Gotcha: `M.lock().a != M.lock().b` deadlocks (the first guard lives to the end of the
   statement). Take the guard once.
 

@@ -316,6 +316,11 @@ pub fn gp_count() -> u16 {
     rd16(GPTMR2CNT)
 }
 
+/// GP timer 2 count, or 0 without an SC520 (for seeding).
+pub fn gp_count_or_zero() -> u16 {
+    if PRESENT { gp_count() } else { 0 }
+}
+
 /// Measure the PIT input clock against GP timer 2 over `pit_ticks` timer interrupts.
 /// Needs interrupts enabled. Returns Hz, or None if GP timer 2 doesn't appear to be counting.
 pub fn measure_pit_hz(pit_ticks: u32) -> Option<u32> {

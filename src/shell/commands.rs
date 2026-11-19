@@ -35,6 +35,14 @@ pub static COMMANDS: &[Command] = &[
     cmd!("clocks", "", Hardware, "measure the PIT clock against GP timer 2", |_| clocks()),
     cmd!("pci", "", Network, "list PCI devices", |_| pci_list()),
     cmd!("nic", "[ethN]", Network, "network interfaces: chip, MAC, IRQ, counters", nic),
+    cmd!("ifconfig", "", Network, "IP configuration of the stack's interface", |_| ifconfig()),
+    cmd!("ip", "dhcp | <addr/len> [gw]", Network, "configure the interface address", ip),
+    cmd!("netstat", "", Network, "TCP socket states", |_| {
+        for l in crate::net::netstat() {
+            println!("{}", l);
+        }
+    }),
+    cmd!("ping", "<ip> [count]", Network, "ICMP echo (Ctrl-C stops)", ping),
     cmd!("arping", "<ethN> <ip> [src-ip]", Network, "send an ARP request, wait for the reply", arping),
     cmd!("peek", "<addr> [len]", Debug, "hexdump memory (mapped pages only)", peek),
     cmd!("poke", "<addr> <value> [1|2|4]", Debug, "write memory (writable pages only)", poke),
@@ -363,6 +371,51 @@ fn nic(args: &mut Args) {
         println!("  rx {} packets / {} bytes, {} errors, {} missed", s.rx_packets, s.rx_bytes, s.rx_errors, s.rx_missed);
         println!("  tx {} packets / {} bytes, {} errors, {} ring full", s.tx_packets, s.tx_bytes, s.tx_errors, s.tx_ring_full);
     }
+}
+
+fn ifconfig() {
+    let shown = crate::net::with(|n| {
+        print!("{}: mac {}  mode {}", n.nic_name, n.mac(), if n.mode == crate::net::Mode::Dhcp { "dhcp" } else { "static" });
+        println!();
+        match n.address() {
+            Some(a) => println!("  inet {}  netmask {}", a, a.netmask()),
+            None => println!("  inet (none yet{})", if n.mode == crate::net::Mode::Dhcp { ", waiting for DHCP" } else { "" }),
+        }
+        if let Some(gw) = n.gateway {
+            println!("  gateway {}", gw);
+        }
+        if !n.dns.is_empty() {
+            print!("  dns");
+            for d in &n.dns {
+                print!(" {}", d);
+            }
+            println!();
+        }
+    });
+    if shown.is_none() {
+        println!("network stack is down");
+    }
+}
+
+fn ip(args: &mut Args) {
+    match args.next() {
+        Some("dhcp") => {
+            crate::net::with(|n| n.use_dhcp());
+            println!("requesting DHCP lease...");
+        }
+        Some(a) => {
+            let Some(addr) = crate::net::parse_cidr(a) else { return println!("expected a.b.c.d/len, got {}", a) };
+            let gw = args.next().and_then(|g| g.parse().ok());
+            crate::net::with(|n| n.use_static(addr, gw));
+        }
+        None => println!("usage: ip dhcp | ip <addr/len> [gw]"),
+    }
+}
+
+fn ping(args: &mut Args) {
+    let Some(target) = args.next().and_then(|a| a.parse().ok()) else { return println!("usage: ping <ip> [count]") };
+    let count = args.next().and_then(parse_num).unwrap_or(4).max(1);
+    crate::net::ping(target, count);
 }
 
 fn arping(args: &mut Args) {

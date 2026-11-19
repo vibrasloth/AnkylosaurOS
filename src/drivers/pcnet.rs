@@ -273,29 +273,40 @@ impl Nic {
         Ok(nic)
     }
 
-    /// Queue a frame for transmission (copying it). False if the ring is full or too long.
-    pub fn transmit(&mut self, frame: &[u8]) -> bool {
-        if frame.len() > MTU {
-            self.stats.tx_errors += 1;
-            return false;
-        }
+    /// Is there a free TX descriptor?
+    pub fn tx_ready(&mut self) -> bool {
         self.reclaim_tx();
+        let d = desc(self.dma, TX_RING_OFF, self.tx_next);
+        rd(d, 1) & OWN == 0 && (self.tx_next + 1) % TX_COUNT != self.tx_clean
+    }
+
+    /// Build a `len`-byte frame directly in the next TX buffer with `f`, then send it.
+    /// None if the ring is full or `len` is too long.
+    pub fn transmit_with<R>(&mut self, len: usize, f: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+        if len > MTU {
+            self.stats.tx_errors += 1;
+            return None;
+        }
+        if !self.tx_ready() {
+            self.stats.tx_ring_full += 1;
+            return None;
+        }
         let i = self.tx_next;
         let d = desc(self.dma, TX_RING_OFF, i);
-        if rd(d, 1) & OWN != 0 || (self.tx_next + 1) % TX_COUNT == self.tx_clean {
-            self.stats.tx_ring_full += 1;
-            return false;
-        }
-        unsafe {
-            core::ptr::copy_nonoverlapping(frame.as_ptr(), self.tx_buf(i) as *mut u8, frame.len());
-        }
+        let buf = unsafe { core::slice::from_raw_parts_mut(self.tx_buf(i) as *mut u8, len) };
+        let r = f(buf);
         wr(d, 2, 0);
-        wr(d, 1, OWN | STP | ENP | bcnt(frame.len())); // OWN last
+        wr(d, 1, OWN | STP | ENP | bcnt(len)); // OWN last: the NIC may start right away
         self.tx_next = (i + 1) % TX_COUNT;
         csr_write(self.io, 0, TDMD | IENA);
         self.stats.tx_packets += 1;
-        self.stats.tx_bytes += frame.len() as u32;
-        true
+        self.stats.tx_bytes += len as u32;
+        Some(r)
+    }
+
+    /// Queue a copy of `frame` for transmission. False if the ring is full or it's too long.
+    pub fn transmit(&mut self, frame: &[u8]) -> bool {
+        self.transmit_with(frame.len(), |buf| buf.copy_from_slice(frame)).is_some()
     }
 
     /// Collect finished TX descriptors and count errors.
@@ -410,16 +421,18 @@ pub fn init() -> usize {
     nics.len()
 }
 
-/// Drain and drop received frames nobody asked for (keeps the RX rings from filling up).
-/// Called from the idle loop until a network stack consumes them.
-pub fn idle_poll() {
+/// Drain and drop received frames on NICs the network stack doesn't own (keeps their RX
+/// rings from filling up). Called from the idle loop.
+pub fn idle_poll(owned_by_stack: Option<usize>) {
     if !PENDING.swap(false, Ordering::Relaxed) {
         return;
     }
     if let Some(mut nics) = NICS.try_lock() {
-        for nic in nics.iter_mut() {
-            while nic.receive(|_| ()).is_some() {}
-            nic.reclaim_tx();
+        for (i, nic) in nics.iter_mut().enumerate() {
+            if Some(i) != owned_by_stack {
+                while nic.receive(|_| ()).is_some() {}
+                nic.reclaim_tx();
+            }
         }
     }
 }
