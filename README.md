@@ -6,13 +6,16 @@ A from-scratch Rust kernel for the **Soekris net4501**: AMD Élan SC520 (486-cla
 ## Build & run in QEMU
 
 ```sh
-cargo run            # boots in QEMU (486, 32 MB, 3× pcnet); Ctrl-A X to quit
-DEBUG=1 cargo run    # waits for gdb: gdb -ex 'target remote :1234' target/i486-none/debug/elanos
-cargo build --release
+cargo qemu           # QEMU build (PC timer clock, SC520 stubs) booted in QEMU; Ctrl-A X to quit
+DEBUG=1 cargo qemu   # waits for gdb: gdb -ex 'target remote :1234' target/i486-none/debug/elanos
+cargo build --release   # board build (Élan PIT clock, real SC520 hardware)
 ```
 
 Toolchain is pinned nightly (`rust-toolchain.toml`). The custom target `i486-none.json` targets
 a 486 CPU with no MMX/SSE, soft-float and 32-bit max atomics (the Élan has no CMPXCHG8B).
+
+In the shell, `help` lists commands; `int3`, `ud`, `gp` and `div0` deliberately raise CPU
+exceptions to show the register dump.
 
 ## Running on the board
 
@@ -34,7 +37,7 @@ network the first boot device. After a rebuild, rerun `mkroot.sh` and power-cycl
 ## Roadmap
 
 1. ✅ Multiboot entry, 16550 serial console, `println!`
-2. GDT / IDT / exceptions, PIC, PIT timer, interrupt-driven serial
+2. ✅ GDT / IDT / exceptions, PIC, PIT timer, interrupt-driven serial
 3. Memory map, frame allocator, paging, heap (`alloc`)
 4. SC520 MMCR: error LED, watchdog, GPIO, GP timers, reset
 5. Serial shell

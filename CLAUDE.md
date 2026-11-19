@@ -14,9 +14,12 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   `qemu` cargo feature and verify on real hardware only.
 
 ## Build / run
-- `cargo build` / `cargo build --release`; `cargo run` boots in QEMU via `tools/qemu-run.sh`
+- Default build (`cargo build --release`) = **board** build. `--features qemu` = QEMU build
+  (PC-standard PIT clock 1193182 Hz vs Élan 1189200 Hz; SC520-only code stubbed).
+- `cargo qemu` (alias for `run --features qemu`) boots in QEMU via `tools/qemu-run.sh`
   (`-cpu 486 -m 32`, 3× pcnet NICs with option ROMs disabled). Exit QEMU with Ctrl-A X.
-- `DEBUG=1 cargo run` → QEMU waits for gdb on :1234.
+- `DEBUG=1 cargo qemu` → QEMU waits for gdb on :1234. Resolve dumped EIPs with
+  `addr2line -fe target/i486-none/debug/elanos <eip>`.
 - Non-interactive QEMU check (for verifying changes): pipe input and use a timeout, write output
   to a file, strip `\r` and ANSI codes, e.g.
   `(sleep 3) | timeout 5 tools/qemu-run.sh target/i486-none/debug/elanos > log 2>&1`.
@@ -39,7 +42,13 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Entry asm lives in `global_asm!` (Intel syntax) in `src/boot.rs`; no separate nasm step.
 - Hardware access: `arch::port::{inb,outb,...}` for I/O ports, volatile reads/writes for MMIO.
   Keep each device in `src/drivers/<name>.rs`.
-- Output via `println!`/`print!` (serial). The panic handler force-unlocks the console.
+- Output via `println!`/`print!` (serial; runs with interrupts disabled). Never print from IRQ
+  handlers. Exception/panic paths force-unlock the console before printing.
+- Interrupts: all vectors go through 16-byte stubs in `arch/idt.rs` → `isr_dispatch(&mut TrapFrame)`.
+  Add IRQ handlers to the match there and `pic::unmask(irq)` in the driver's init. PIC remapped
+  to vectors 0x20–0x2F. Interrupt gates clear IF on entry; no nested interrupts.
+- Data shared with IRQ handlers: a `spin::Mutex` locked only with interrupts disabled
+  (`arch::without_interrupts`); idle with `arch::enable_interrupts_and_halt()` (sti; hlt).
 - Keep dependencies minimal and `no_std` (currently `spin`; `smoltcp` planned for networking).
 - Use `\n` in strings; the UART driver converts it to CRLF.
 

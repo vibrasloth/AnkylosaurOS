@@ -9,3 +9,7 @@ json-target-spec = true
 [target.i486-none]
 # `cargo run` boots the kernel ELF in QEMU (cargo passes the ELF path as $1).
 runner = "tools/qemu-run.sh"
+
+[alias]
+# `cargo qemu` = run in QEMU with the qemu feature (standard PC timer clock, SC520 stubs).
+qemu = "run --features qemu"

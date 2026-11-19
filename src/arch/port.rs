@@ -1,4 +1,5 @@
 //! x86 port I/O.
+#![allow(dead_code)] // word/dword port I/O is used by upcoming drivers (pcnet, ata, pci)
 
 use core::arch::asm;
 
