@@ -1,0 +1,19 @@
+[package]
+name = "elanos"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex", "once"] }
+
+[features]
+# Build for QEMU: stubs out SC520-only hardware (MMCR, LED, watchdog, GPIO).
+qemu = []
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+debug = true

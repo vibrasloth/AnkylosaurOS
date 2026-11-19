@@ -1,0 +1,11 @@
+[build]
+target = "i486-none.json"
+
+[unstable]
+build-std = ["core", "compiler_builtins", "alloc"]
+build-std-features = ["compiler-builtins-mem"]
+json-target-spec = true
+
+[target.i486-none]
+# `cargo run` boots the kernel ELF in QEMU (cargo passes the ELF path as $1).
+runner = "tools/qemu-run.sh"
