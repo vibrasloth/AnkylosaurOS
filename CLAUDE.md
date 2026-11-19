@@ -37,6 +37,20 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   `objdump -d target/i486-none/debug/elanos | grep -E '\b(cmov|rdtsc|cmpxchg8b|cpuid|xmm)'`
   must print nothing.
 
+## Memory layout (identity mapped, no higher half yet)
+- `0x0` page unmapped (null guard). `0x1000..ram_end` identity mapped; kernel at 1 MiB with
+  `[__kernel_start, __ro_end)` read-only (CR0.WP set, applies to ring 0). Boot stack (64 KiB,
+  in .bss) has an unmapped guard page `__stack_guard` below it. Heap: 4 MiB at `0xD0000000`.
+- 486 = 4 KiB pages only (no PSE/PAE/NX). Page tables live in identity-mapped frames and are
+  edited via their physical addresses (`mm::paging::{map, unmap, translate}`).
+- `mm::frame`: bitmap, 1 = free, max 512 MiB; first 1 MiB, kernel image and multiboot modules
+  reserved. `alloc_contiguous(count, align)` for DMA buffers.
+- Heap: own first-fit free-list allocator (`mm::heap`), sizes/addresses multiples of 8, merges
+  on free. `alloc` crate (Vec/String/Box) available. Don't allocate in IRQ handlers.
+- `_start` zeroes .bss itself. GDT: 0x08 code, 0x10 data, 0x18 main TSS (in TR), 0x20
+  double-fault TSS; vector 8 is a task gate so stack overflows are reported, not triple faults.
+- Multiboot info is copied into `multiboot::get()` (memory map, cmdline, loader, modules).
+
 ## Code conventions
 - Edition 2024: `#[unsafe(no_mangle)]`, explicit `unsafe {}` blocks inside `unsafe fn`.
 - Entry asm lives in `global_asm!` (Intel syntax) in `src/boot.rs`; no separate nasm step.
@@ -50,6 +64,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Data shared with IRQ handlers: a `spin::Mutex` locked only with interrupts disabled
   (`arch::without_interrupts`); idle with `arch::enable_interrupts_and_halt()` (sti; hlt).
 - Keep dependencies minimal and `no_std` (currently `spin`; `smoltcp` planned for networking).
+- Shell crash-test commands (`ud`, `gp`, `null`, `wp`, `overflow`, ...) double as regression tests
+  for fault handling after touching arch/ or mm/.
 - Use `\n` in strings; the UART driver converts it to CRLF.
 
 ## Repo

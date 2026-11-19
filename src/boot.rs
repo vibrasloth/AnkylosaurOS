@@ -20,6 +20,16 @@ global_asm!(
     .global _start
 _start:
     cli
+    cld
+    /* Zero .bss ourselves rather than trusting the loader (keeps EAX/EBX for kmain). */
+    mov edx, eax
+    mov edi, offset __bss_start
+    mov ecx, offset __bss_end
+    sub ecx, edi
+    xor eax, eax
+    rep stosb
+    mov eax, edx
+
     mov esp, offset __stack_top
     xor ebp, ebp
     push ebx                            /* multiboot info pointer */
@@ -30,8 +40,12 @@ _start:
     hlt
     jmp .Lhang
 
+    /* Boot stack with an unmapped guard page below it (see mm::paging). */
     .section .bss.stack, "aw", @nobits
-    .p2align 4
+    .p2align 12
+    .global __stack_guard, __stack_bottom, __stack_top
+__stack_guard:
+    .skip 4096
 __stack_bottom:
     .skip 64 * 1024
 __stack_top:

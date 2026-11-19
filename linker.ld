@@ -4,6 +4,7 @@ ENTRY(_start)
 SECTIONS
 {
     . = 1M;
+    __kernel_start = .;
 
     .text : ALIGN(4K)
     {
@@ -16,6 +17,10 @@ SECTIONS
     {
         *(.rodata .rodata.*)
     }
+
+    /* [__kernel_start, __ro_end) is mapped read-only by mm::paging. */
+    . = ALIGN(4K);
+    __ro_end = .;
 
     .data : ALIGN(4K)
     {
@@ -30,6 +35,7 @@ SECTIONS
         __bss_end = .;
     }
 
+    . = ALIGN(4K);
     __kernel_end = .;
 
     /DISCARD/ : { *(.eh_frame) *(.comment) }

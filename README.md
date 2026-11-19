@@ -14,8 +14,9 @@ cargo build --release   # board build (Élan PIT clock, real SC520 hardware)
 Toolchain is pinned nightly (`rust-toolchain.toml`). The custom target `i486-none.json` targets
 a 486 CPU with no MMX/SSE, soft-float and 32-bit max atomics (the Élan has no CMPXCHG8B).
 
-In the shell, `help` lists commands; `int3`, `ud`, `gp` and `div0` deliberately raise CPU
-exceptions to show the register dump.
+In the shell, `help` lists commands. `mem` shows the memory map, frames, paging and heap;
+`int3`, `ud`, `gp`, `div0`, `null`, `wp` and `overflow` deliberately crash the kernel to show
+the fault reporting.
 
 ## Running on the board
 
@@ -38,7 +39,7 @@ network the first boot device. After a rebuild, rerun `mkroot.sh` and power-cycl
 
 1. ✅ Multiboot entry, 16550 serial console, `println!`
 2. ✅ GDT / IDT / exceptions, PIC, PIT timer, interrupt-driven serial
-3. Memory map, frame allocator, paging, heap (`alloc`)
+3. ✅ Memory map, frame allocator, paging, heap (`alloc`)
 4. SC520 MMCR: error LED, watchdog, GPIO, GP timers, reset
 5. Serial shell
 6. PCI + Am79C973 (pcnet) driver

@@ -4,7 +4,7 @@
 //! code (unless the CPU pushed a real one) and the vector number, then jumps to `isr_common`,
 //! which saves all registers into a `TrapFrame` and calls `isr_dispatch`.
 
-use super::gdt::{DescriptorTablePointer, KERNEL_CODE, KERNEL_DATA};
+use super::gdt::{self, DOUBLE_FAULT_TSS, DescriptorTablePointer, KERNEL_CODE, KERNEL_DATA};
 use super::{pic, pit};
 use crate::drivers::uart;
 use core::arch::{asm, global_asm};
@@ -104,6 +104,11 @@ fn gate(handler: u32) -> u64 {
         | ((handler as u64 >> 16) << 48)
 }
 
+fn task_gate(tss_selector: u16) -> u64 {
+    // Task gate, present, DPL0 (type_attr 0x85). Offset fields unused.
+    ((tss_selector as u64) << 16) | (0x85_u64 << 40)
+}
+
 pub fn init() {
     let base = &raw const isr_stubs as u32;
     let idt = &raw mut IDT;
@@ -111,6 +116,8 @@ pub fn init() {
         for v in 0..256 {
             (*idt)[v] = gate(base + 16 * v as u32);
         }
+        // Double fault switches to its own task (and stack): see gdt.rs.
+        (*idt)[8] = task_gate(DOUBLE_FAULT_TSS);
         let ptr = DescriptorTablePointer {
             limit: (size_of::<[u64; 256]>() - 1) as u16,
             base: idt as u32,
@@ -183,6 +190,9 @@ fn exception(f: &mut TrapFrame) {
 
     let name = EXCEPTION_NAMES[f.vector as usize];
     crate::println!("\n*** EXCEPTION {}: {}  err={:#010x}", f.vector, name, f.error);
+    if f.vector == 14 {
+        explain_page_fault(f.error);
+    }
     dump(f);
 
     // Breakpoint and debug traps are resumable; everything else is fatal for now.
@@ -194,16 +204,66 @@ fn exception(f: &mut TrapFrame) {
     super::halt_forever();
 }
 
-fn dump(f: &TrapFrame) {
+fn control_registers() -> (u32, u32, u32) {
     let (cr0, cr2, cr3): (u32, u32, u32);
     unsafe {
         asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
         asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
         asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
     }
+    (cr0, cr2, cr3)
+}
+
+fn explain_page_fault(err: u32) {
+    let (_, addr, _) = control_registers();
+    let what = if err & 1 != 0 { "protection violation" } else { "page not present" };
+    let access = if err & 2 != 0 { "write" } else { "read" };
+    let mode = if err & 4 != 0 { "user" } else { "kernel" };
+    crate::print!("{} {} of {:#010x} ({}): {}", mode, access, addr, what, region_hint(addr));
+    crate::println!();
+}
+
+fn region_hint(addr: u32) -> &'static str {
+    let guard = crate::mm::stack_guard();
+    if addr < 0x1000 {
+        "null pointer dereference"
+    } else if (guard..guard + 0x1000).contains(&addr) {
+        "kernel stack overflow (hit guard page)"
+    } else if (crate::mm::kernel_start()..crate::mm::kernel_ro_end()).contains(&addr) {
+        "kernel code/rodata is read-only"
+    } else if addr >= crate::mm::heap::HEAP_START
+        && addr < crate::mm::heap::HEAP_START + crate::mm::heap::HEAP_SIZE
+    {
+        "inside heap"
+    } else {
+        "unmapped address"
+    }
+}
+
+fn dump(f: &TrapFrame) {
+    let (cr0, cr2, cr3) = control_registers();
     crate::println!("EIP={:08x} CS={:04x} EFLAGS={:08x}", f.eip, f.cs, f.eflags);
     crate::println!("EAX={:08x} EBX={:08x} ECX={:08x} EDX={:08x}", f.eax, f.ebx, f.ecx, f.edx);
     crate::println!("ESI={:08x} EDI={:08x} EBP={:08x} ESP={:08x}", f.esi, f.edi, f.ebp, f.fault_esp());
     crate::println!("DS={:04x} ES={:04x} FS={:04x} GS={:04x}", f.ds, f.es, f.fs, f.gs);
     crate::println!("CR0={:08x} CR2={:08x} CR3={:08x}", cr0, cr2, cr3);
+}
+
+/// Entry point of the double-fault task (vector 8 task gate). Runs on its own stack with the
+/// interrupted state saved in the main TSS. Never returns.
+pub extern "C" fn double_fault_task() -> ! {
+    unsafe { uart::CONSOLE.force_unlock() };
+    let t = gdt::interrupted_state();
+    let (cr0, cr2, cr3) = control_registers();
+    crate::println!("\n*** DOUBLE FAULT");
+    let guard = crate::mm::stack_guard();
+    if t.esp >= guard && t.esp < crate::mm::stack_bottom() + 256 {
+        crate::println!("ESP {:#010x} is at the boot stack guard page: kernel stack overflow", t.esp);
+    }
+    crate::println!("EIP={:08x} CS={:04x} EFLAGS={:08x}", t.eip, t.cs, t.eflags);
+    crate::println!("EAX={:08x} EBX={:08x} ECX={:08x} EDX={:08x}", t.eax, t.ebx, t.ecx, t.edx);
+    crate::println!("ESI={:08x} EDI={:08x} EBP={:08x} ESP={:08x}", t.esi, t.edi, t.ebp, t.esp);
+    crate::println!("CR0={:08x} CR2={:08x} CR3={:08x}", cr0, cr2, cr3);
+    crate::println!("system halted.");
+    super::halt_forever();
 }
