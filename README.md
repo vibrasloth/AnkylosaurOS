@@ -35,6 +35,28 @@ In QEMU, `cargo qemu` forwards host port 4501 to the guest's web server:
 `curl http://127.0.0.1:4501/` (change with `HTTP_PORT=...`). Shell: `ifconfig`,
 `ip dhcp | ip <addr/len> [gw]`, `ping <ip> [count]`, `netstat`, `nic`, `arping`.
 
+## Booting from the CF card
+
+```sh
+cargo build --release && tools/mkimage.sh     # target/disk.img: MBR + FAT16 + SYSLINUX + kernel
+tools/qemu-disk.sh                            # boot it in QEMU exactly like the board would
+```
+
+To write the card (this **erases the whole card**). Find the device with `lsblk` and make
+sure it's the CF reader, not one of your disks:
+
+```sh
+lsblk -o NAME,SIZE,MODEL,TRAN                 # the 8 GB card shows up as e.g. /dev/sdX
+sudo dd if=target/disk.img of=/dev/sdX bs=1M conv=fsync status=progress
+```
+
+The card then holds `ELANOS.CFG` (`netif=`, `ip=`), which you can edit from any PC.
+`syslinux.cfg`'s `APPEND` line overrides it. In comBIOS, boot from the CF with `boot 80`
+(or put `80` first in `BootDrive`).
+
+`cargo qemu` attaches `target/disk.img` (or `DISK=...`) as the IDE master automatically, so
+the storage commands work there too: `disk`, `part`, `ls`, `cat`, `crc32`, `sector`, `config`.
+
 ## Running on the board
 
 **Serial console:** a null-modem cable to the DB9, then `picocom -b 19200 /dev/ttyUSB0`
@@ -74,6 +96,9 @@ Boot the **release** (board) build over PXE, then run:
 | `ifconfig` (a few seconds after boot) | a DHCP lease from your router |
 | `ping <router-ip>` / `ping <board-ip>` from the PC | replies both ways |
 | browse to `http://<board-ip>/` | status page; the LED links switch the error LED |
+| `disk` | the CF card's model/serial/size, flagged CompactFlash |
+| `part`, `ls`, `cat /ELANOS.CFG` | after booting from a card written with `mkimage.sh` |
+| `crc32 /elanos.elf` | matches `zlib.crc32` of the stripped kernel on the PC |
 
 ## Roadmap
 
@@ -84,4 +109,4 @@ Boot the **release** (board) build over PXE, then run:
 5. ✅ Serial shell: line editor, history, completion, peek/poke/in/out
 6. ✅ PCI + Am79C973 (pcnet) driver: `pci`, `nic`, `arping`
 7. ✅ Networking via smoltcp: DHCP/static, ping both ways, HTTP status page with LED control
-8. ATA PIO driver for the CF card, FAT16 config
+8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ELANOS.CFG, bootable CF image

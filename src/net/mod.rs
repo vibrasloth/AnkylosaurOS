@@ -1,7 +1,8 @@
 //! TCP/IP networking with smoltcp: one interface (eth0 by default), DHCP or static config,
 //! ICMP echo (answered by smoltcp itself), a `ping` client and a small HTTP status server.
 //!
-//! Boot-time config comes from the kernel command line (pxelinux APPEND line):
+//! Boot-time config comes from the kernel command line (pxelinux/syslinux APPEND line), or
+//! /ELANOS.CFG on the boot disk (see config.rs):
 //!   netif=eth1                         interface to use (default eth0)
 //!   ip=dhcp                            (default)
 //!   ip=192.168.1.50/24,192.168.1.1     static address and gateway
@@ -14,7 +15,7 @@ mod http;
 
 use crate::arch::{self, pit};
 use crate::drivers::{pcnet, uart};
-use crate::{multiboot, print, println};
+use crate::{print, println};
 use alloc::vec;
 use alloc::vec::Vec;
 use device::PcnetPhy;
@@ -161,20 +162,14 @@ pub fn netstat() -> Vec<alloc::string::String> {
 
 /// Bring up the stack on the configured NIC. Returns false if there's no such NIC.
 pub fn init() -> bool {
-    let cmdline = multiboot::get().cmdline();
-    let mut netif = "eth0";
-    let mut ip_arg = "dhcp";
-    for word in cmdline.split_whitespace() {
-        if let Some(v) = word.strip_prefix("netif=") {
-            netif = v;
-        } else if let Some(v) = word.strip_prefix("ip=") {
-            ip_arg = v;
-        }
-    }
+    let netif_setting = crate::config::get("netif");
+    let ip_setting = crate::config::get("ip");
+    let netif = netif_setting.as_deref().unwrap_or("eth0");
+    let ip_arg = ip_setting.as_deref().unwrap_or("dhcp");
 
     let mut nics = pcnet::NICS.lock();
     let Some(index) = nics.iter().position(|n| n.name == netif) else {
-        println!("net: no interface {} (from cmdline)", netif);
+        println!("net: no interface {} (netif= setting)", netif);
         return false;
     };
     let nic_name = nics[index].name;

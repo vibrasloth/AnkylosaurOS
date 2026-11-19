@@ -26,11 +26,13 @@ pub enum Group {
     Memory,
     Hardware,
     Network,
+    Storage,
     Debug,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [Group::System, Group::Memory, Group::Hardware, Group::Network, Group::Debug];
+    pub const ALL: [Group; 6] =
+        [Group::System, Group::Memory, Group::Hardware, Group::Network, Group::Storage, Group::Debug];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -38,6 +40,7 @@ impl Group {
             Group::Memory => "memory",
             Group::Hardware => "SC520 hardware (board build)",
             Group::Network => "network",
+            Group::Storage => "storage (CF card, read-only)",
             Group::Debug => "debugging (careful!)",
         }
     }

@@ -22,6 +22,12 @@ args=(
     -netdev user,id=n2 -device pcnet,netdev=n2,romfile=
 )
 
+# Attach the CF image (tools/mkimage.sh) as the primary IDE master, if there is one.
+DISK="${DISK:-$(dirname "$0")/../target/disk.img}"
+if [[ -f "$DISK" ]]; then
+    args+=(-drive "file=$DISK,format=raw,if=ide,index=0")
+fi
+
 if [[ "${DEBUG:-0}" == "1" ]]; then
     args+=(-s -S)
     echo "QEMU waiting for gdb: gdb -ex 'target remote :1234' $KERNEL" >&2

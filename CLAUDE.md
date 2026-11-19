@@ -94,6 +94,22 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Gotcha: `M.lock().a != M.lock().b` deadlocks (the first guard lives to the end of the
   statement). Take the guard once.
 
+## Storage (src/drivers/ata.rs, src/fs/, src/config.rs)
+- ATA PIO, legacy primary channel 0x1F0/0x3F6 (the net4501 CF socket in true-IDE mode is
+  there; no PCI IDE). Polled with nIEN set, LBA28, ≤255 sectors per command. Timeouts use
+  the PIT, so it needs interrupts on.
+- `fs::mount()` mounts the first FAT partition (MBR types 01/04/06/0B/0C/0E) or a
+  partitionless volume. Sector 0 with a jump + 512-byte BPB = superfloppy, not an MBR (both
+  end in 55 AA). FAT12/16/32 read-only, LFN with checksum check, case-insensitive paths.
+- Reading a file reserves its exact size up front with `try_reserve_exact`. Growing a Vec
+  per cluster doubled capacity and ran the 4 MiB heap out of memory (kernel panic).
+- `config::get(key)`: kernel cmdline first, then /ELANOS.CFG (`key=value`, `#` comments).
+  `net::init` uses `netif` and `ip`.
+- `tools/mkimage.sh` → `target/disk.img` (MBR at sector 0, FAT16 at 2048, SYSLINUX); 
+  `tools/qemu-disk.sh` boots it via the BIOS. `cargo qemu` attaches it as hda (`DISK=`).
+- Verify file reads with the `crc32` command against `python3 -c 'zlib.crc32(...)'`; test
+  FAT12/32 with `mkfs.fat -F 12|32` superfloppy images and `DISK=... tools/qemu-run.sh`.
+
 ## Code conventions
 - Edition 2024: `#[unsafe(no_mangle)]`, explicit `unsafe {}` blocks inside `unsafe fn`.
 - Entry asm lives in `global_asm!` (Intel syntax) in `src/boot.rs`; no separate nasm step.

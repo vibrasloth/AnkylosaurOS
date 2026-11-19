@@ -2,7 +2,7 @@
 
 use super::{Args, COMMANDS_HELP_WIDTH, Command, Group, parse_ip, parse_num};
 use crate::arch::{self, pit, port};
-use crate::drivers::{pci, pcnet, sc520};
+use crate::drivers::{ata, pci, pcnet, sc520};
 use crate::mm::{self, frame, heap, paging};
 use crate::{multiboot, print, println};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
@@ -44,6 +44,13 @@ pub static COMMANDS: &[Command] = &[
     }),
     cmd!("ping", "<ip> [count]", Network, "ICMP echo (Ctrl-C stops)", ping),
     cmd!("arping", "<ethN> <ip> [src-ip]", Network, "send an ARP request, wait for the reply", arping),
+    cmd!("disk", "", Storage, "ATA/CF drives: model, serial, size", |_| disk()),
+    cmd!("part", "", Storage, "MBR partition table of hda", |_| part()),
+    cmd!("ls", "[path]", Storage, "list a directory on the mounted FAT file system", ls),
+    cmd!("cat", "<path>", Storage, "print a text file", cat),
+    cmd!("crc32", "<path>", Storage, "size and CRC-32 of a file (compare with zlib.crc32)", crc32),
+    cmd!("sector", "<lba> [count]", Storage, "hexdump raw sectors of hda", sector),
+    cmd!("config", "", System, "settings from the kernel cmdline and ELANOS.CFG", |_| config()),
     cmd!("peek", "<addr> [len]", Debug, "hexdump memory (mapped pages only)", peek),
     cmd!("poke", "<addr> <value> [1|2|4]", Debug, "write memory (writable pages only)", poke),
     cmd!("in", "<port> [1|2|4]", Debug, "read an I/O port", port_in),
@@ -467,6 +474,159 @@ fn arping(args: &mut Args) {
     println!("no reply within 1 s");
 }
 
+// ---- storage -----------------------------------------------------------------------------
+
+fn disk() {
+    let drives = ata::DRIVES.lock();
+    if drives.is_empty() {
+        return println!("no ATA/CF drives");
+    }
+    for d in drives.iter() {
+        println!("{}: {}", d.name, d.model);
+        println!(
+            "  {} sectors ({} MiB), {}{}",
+            d.sectors,
+            d.size_mib(),
+            if d.compact_flash { "CompactFlash, " } else { "" },
+            if d.lba48 { "LBA48 capable (using LBA28)" } else { "LBA28" }
+        );
+        println!("  serial {}, firmware {}", d.serial, d.firmware);
+    }
+    drop(drives);
+    if let Some(m) = crate::fs::FS.lock().as_ref() {
+        println!(
+            "mounted: {}{} {:?} '{}' at sector {} ({} clusters of {} bytes)",
+            ata::DRIVES.lock()[m.drive].name,
+            m.partition.map_or(String::new(), |p| format!("{}", p)),
+            m.fat.kind,
+            m.fat.label,
+            m.fat.start_lba,
+            m.fat.clusters,
+            m.fat.cluster_size
+        );
+    }
+}
+
+fn part() {
+    match crate::fs::partitions(0) {
+        Err(e) => println!("hda: {}", e),
+        Ok(None) => println!("hda: no MBR partition table"),
+        Ok(Some(parts)) => {
+            println!("part boot  type          start      sectors      size");
+            for p in parts {
+                println!(
+                    "hda{}  {}    {:#04x} {:<8} {:>9} {:>12} {:>6} MiB",
+                    p.index,
+                    if p.bootable { "*" } else { " " },
+                    p.kind,
+                    p.kind_name(),
+                    p.start,
+                    p.sectors,
+                    p.sectors / 2048
+                );
+            }
+        }
+    }
+}
+
+/// The rest of the arguments as one path, so names with spaces work unquoted.
+fn path_arg(args: &mut Args) -> String {
+    let words: Vec<&str> = args.collect();
+    words.join(" ")
+}
+
+fn ls(args: &mut Args) {
+    let path = path_arg(args);
+    let path = if path.is_empty() { "/" } else { path.as_str() };
+    match crate::fs::list(path) {
+        Err(e) => println!("ls {}: {}", path, e),
+        Ok(entries) => {
+            for e in entries {
+                if e.is_dir {
+                    println!("  {:>9}  {}/", "<dir>", e.name);
+                } else {
+                    println!("  {:>9}  {}", e.size, e.name);
+                }
+            }
+        }
+    }
+}
+
+fn cat(args: &mut Args) {
+    let path = path_arg(args);
+    if path.is_empty() {
+        return println!("usage: cat <path>");
+    }
+    match crate::fs::read_file(&path) {
+        Err(e) => println!("cat {}: {}", path, e),
+        Ok(data) => {
+            let shown = data.len().min(16 * 1024);
+            for &b in &data[..shown] {
+                match b {
+                    b'\n' => println!(),
+                    b'\r' => {}
+                    b'\t' | 0x20..=0x7E => print!("{}", b as char),
+                    _ => print!("."),
+                }
+            }
+            if data.last() != Some(&b'\n') {
+                println!();
+            }
+            if shown < data.len() {
+                println!("[... {} more bytes]", data.len() - shown);
+            }
+        }
+    }
+}
+
+/// CRC-32 (IEEE, as zlib/PNG/Ethernet), bitwise: small and plenty fast for files this size.
+fn crc32_of(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+fn crc32(args: &mut Args) {
+    let path = path_arg(args);
+    let start = pit::uptime_ms();
+    match crate::fs::read_file(&path) {
+        Err(e) => println!("crc32 {}: {}", path, e),
+        Ok(data) => {
+            let ms = pit::uptime_ms() - start;
+            println!("{:08x}  {} bytes  {}  (read in {} ms)", crc32_of(&data), data.len(), path, ms);
+        }
+    }
+}
+
+fn sector(args: &mut Args) {
+    let Some(lba) = args.next().and_then(parse_num) else { return println!("usage: sector <lba> [count]") };
+    let count = args.next().and_then(parse_num).unwrap_or(1).clamp(1, 8) as usize;
+    let mut buf = alloc::vec![0u8; count * ata::SECTOR];
+    let result = match ata::DRIVES.lock().first() {
+        Some(d) => d.read(lba, &mut buf),
+        None => return println!("no drive"),
+    };
+    match result {
+        Ok(()) => hexdump(lba * ata::SECTOR as u32, &buf),
+        Err(e) => println!("read error: {}", e),
+    }
+}
+
+fn config() {
+    let all = crate::config::all();
+    if all.is_empty() {
+        return println!("no settings (defaults in use)");
+    }
+    for (k, v, src) in all {
+        println!("  {:<10} = {:<24} ({})", k, v, src);
+    }
+}
+
 // ---- debugging ---------------------------------------------------------------------------
 
 /// Check that [addr, addr+len) is mapped (and writable, if `write`), page by page.
@@ -512,10 +672,14 @@ fn peek(args: &mut Args) {
     if !check_mapped(addr, len, false) {
         return;
     }
-    for row in (0..len).step_by(16) {
-        let base = addr + row;
-        let n = (len - row).min(16);
-        let bytes: Vec<u8> = (0..n).map(|i| unsafe { ((base + i) as *const u8).read_volatile() }).collect();
+    let bytes: Vec<u8> = (0..len).map(|i| unsafe { ((addr + i) as *const u8).read_volatile() }).collect();
+    hexdump(addr, &bytes);
+}
+
+/// Classic hexdump of `data`, labelling rows from `base`.
+fn hexdump(base: u32, data: &[u8]) {
+    for (row, bytes) in data.chunks(16).enumerate() {
+        let base = base + 16 * row as u32;
         print!("{:08x}  ", base);
         for i in 0..16 {
             match bytes.get(i) {
@@ -527,7 +691,7 @@ fn peek(args: &mut Args) {
             }
         }
         print!(" |");
-        for &b in &bytes {
+        for &b in bytes {
             print!("{}", if (0x20..0x7F).contains(&b) { b as char } else { '.' });
         }
         println!("|");

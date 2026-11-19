@@ -5,7 +5,9 @@ extern crate alloc;
 
 mod arch;
 mod boot;
+mod config;
 mod drivers;
+mod fs;
 mod mm;
 mod multiboot;
 mod net;
@@ -67,6 +69,32 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
         arch::pit::PIT_HZ
     );
     println!("serial console: COM1 @ {} baud, irq {}", drivers::uart::BAUD, drivers::uart::COM1_IRQ);
+
+    match drivers::ata::init() {
+        0 => println!("disk: no ATA/CF drives"),
+        _ => {
+            for d in drivers::ata::DRIVES.lock().iter() {
+                println!(
+                    "disk: {}: {} ({} MiB{}), serial {}, fw {}",
+                    d.name,
+                    d.model,
+                    d.size_mib(),
+                    if d.compact_flash { ", CompactFlash" } else { "" },
+                    d.serial,
+                    d.firmware
+                );
+            }
+        }
+    }
+    match fs::mount() {
+        Some(desc) => {
+            println!("fs: mounted {} (read-only)", desc);
+            if let Some(n) = config::load() {
+                println!("config: {} setting(s) from {}", n, config::FILE);
+            }
+        }
+        None => println!("fs: no FAT file system found"),
+    }
 
     let pci = drivers::pci::init();
     println!("pci: {} device(s)", pci.len());
