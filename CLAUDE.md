@@ -36,6 +36,10 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - After changing codegen-related settings, verify no non-486 instructions slipped in:
   `objdump -d target/i486-none/debug/elanos | grep -E '\b(cmov|rdtsc|cmpxchg8b|cpuid|xmm)'`
   must print nothing.
+- Toolchain is pinned to `nightly-2026-11-19`; all crates (incl. std's, for build-std) are
+  vendored in `vendor/` and `.cargo/config.toml` replaces crates.io with it. Adding or bumping a
+  dependency, or bumping the nightly, requires `tools/vendor.sh` (commit vendor/ with it).
+  Builds must keep working with `--offline`. `tools/archive.sh` makes an offline backup.
 
 ## Memory layout (identity mapped, no higher half yet)
 - `0x0` page unmapped (null guard). `0x1000..ram_end` identity mapped; kernel at 1 MiB with

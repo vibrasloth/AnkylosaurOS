@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 KERNEL="${1:-target/i486-none/release/elanos}"
 ROOT=target/tftp
-SYSLINUX=/usr/lib/syslinux/bios
+SYSLINUX="${SYSLINUX:-/usr/lib/syslinux/bios}"
 
 [[ -f "$KERNEL" ]] || { echo "kernel not found: $KERNEL (run cargo build --release)" >&2; exit 1; }
 

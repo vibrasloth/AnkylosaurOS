@@ -100,6 +100,21 @@ Boot the **release** (board) build over PXE, then run:
 | `part`, `ls`, `cat /ELANOS.CFG` | after booting from a card written with `mkimage.sh` |
 | `crc32 /elanos.elf` | matches `zlib.crc32` of the stripped kernel on the PC |
 
+## Reproducible builds
+
+The board will outlive today's tools, so the build doesn't depend on them staying around:
+
+- **Pinned toolchain:** `rust-toolchain.toml` names an exact nightly (`nightly-2026-11-19`), not
+  whatever `nightly` is today. Bump it on purpose, test in QEMU and on the board, then re-vendor.
+- **Vendored crates:** `vendor/` holds every crate the build uses: ours (smoltcp, spin) *and*
+  the standard library's (build-std compiles `core`/`alloc` from source and needs them).
+  `.cargo/config.toml` points cargo there, so `cargo build --offline` works with no network.
+  After changing dependencies or the nightly, run `tools/vendor.sh`.
+- **Offline archive:** `tools/archive.sh` writes `target/archive/`: the toolchain (~280 MB),
+  SYSLINUX files and installer, a source tarball and a CF image. Copy it somewhere safe after
+  each release. Restore instructions are at the top of the script. `mkimage.sh` and
+  `pxe/mkroot.sh` take `SYSLINUX=<dir>` to use the archived boot files.
+
 ## Roadmap
 
 1. ✅ Multiboot entry, 16550 serial console, `println!`

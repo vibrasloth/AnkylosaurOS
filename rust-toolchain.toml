@@ -1,3 +1,5 @@
 [toolchain]
-channel = "nightly"
+# Pinned: a known-good nightly with i486 + softfloat + json-target-spec support.
+# Bump deliberately (and re-run `cargo vendor`, see README "Reproducible builds").
+channel = "nightly-2026-11-19"
 components = ["rust-src", "llvm-tools"]

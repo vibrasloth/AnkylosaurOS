@@ -13,3 +13,11 @@ runner = "tools/qemu-run.sh"
 [alias]
 # `cargo qemu` = run in QEMU with the qemu feature (standard PC timer clock, SC520 stubs).
 qemu = "run --features qemu"
+
+# Build entirely from vendor/ (our deps + the standard library's, for build-std), so the
+# kernel still builds offline / after crates.io changes. Regenerate with tools/vendor.sh.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

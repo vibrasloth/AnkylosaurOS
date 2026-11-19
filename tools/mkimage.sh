@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 KERNEL="${1:-target/i486-none/release/elanos}"
 SIZE_MB="${2:-64}"
 IMG=target/disk.img
-SYSLINUX=/usr/lib/syslinux/bios
+SYSLINUX="${SYSLINUX:-/usr/lib/syslinux/bios}"
 START=2048                       # partition start (sectors); 1 MiB aligned
 OFFSET=$((START * 512))
 PART_SECTORS=$((SIZE_MB * 2048 - START))
