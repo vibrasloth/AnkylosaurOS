@@ -80,8 +80,15 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Data shared with IRQ handlers: a `spin::Mutex` locked only with interrupts disabled
   (`arch::without_interrupts`); idle with `arch::enable_interrupts_and_halt()` (sti; hlt).
 - Keep dependencies minimal and `no_std` (currently `spin`; `smoltcp` planned for networking).
-- Shell crash-test commands (`ud`, `gp`, `null`, `wp`, `overflow`, ...) double as regression tests
-  for fault handling after touching arch/ or mm/.
+- Shell: add commands to the `COMMANDS` table in `src/shell/commands.rs` (`cmd!` macro: name,
+  usage, group, help, `fn(&mut Args)`). `help` and tab completion come from the table. Parse
+  numbers with `shell::parse_num` (`0x` hex or decimal). Memory-touching debug commands must
+  check `paging::lookup` first so typos can't fault.
+- `crash int3|ud|gp|div0|null|wp|overflow` doubles as a regression test for fault handling
+  after touching arch/ or mm/.
+- Testing the editor in QEMU: Ctrl-A is QEMU's monitor escape (also picocom's), so send Home
+  (`\033[H`) instead. When rendering captured output, drop ANSI escapes and keep the text after
+  the last `\r` on each line.
 - Use `\n` in strings; the UART driver converts it to CRLF.
 
 ## Repo

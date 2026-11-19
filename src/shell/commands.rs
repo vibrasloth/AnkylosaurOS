@@ -1,0 +1,457 @@
+//! Shell command table and implementations.
+
+use super::{Args, COMMANDS_HELP_WIDTH, Command, Group, parse_num};
+use crate::arch::{self, pit, port};
+use crate::drivers::sc520;
+use crate::mm::{self, frame, heap, paging};
+use crate::{multiboot, print, println};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
+use core::arch::asm;
+
+macro_rules! cmd {
+    ($name:literal, $usage:literal, $group:ident, $help:literal, $run:expr) => {
+        Command { name: $name, usage: $usage, help: $help, group: Group::$group, run: $run }
+    };
+}
+
+pub static COMMANDS: &[Command] = &[
+    cmd!("help", "", System, "this text", |_| help()),
+    cmd!("version", "", System, "kernel version and build", |_| version()),
+    cmd!("uptime", "", System, "time since boot", |_| uptime()),
+    cmd!("ticks", "", System, "raw timer tick count", |_| println!("{}", pit::ticks())),
+    cmd!("echo", "<text...>", System, "print the arguments", echo),
+    cmd!("clear", "", System, "clear the screen", |_| print!("\x1b[2J\x1b[H")),
+    cmd!("boot", "", System, "boot loader info", |_| boot()),
+    cmd!("reboot", "", System, "reset the board", |_| {
+        println!("rebooting...");
+        arch::reboot()
+    }),
+    cmd!("mem", "", Memory, "memory map, frames, paging, heap", |_| mem()),
+    cmd!("heaptest", "", Memory, "exercise the heap allocator", |_| heaptest()),
+    cmd!("sc520", "", Hardware, "chip info, reset cause, interrupt routing", |_| sc520_info()),
+    cmd!("led", "[on|off|heartbeat]", Hardware, "error LED", led),
+    cmd!("gpio", "[pin [in|out|high|low]]", Hardware, "show pins / drive a free pin", gpio),
+    cmd!("wdt", "[on [secs]|off|hang]", Hardware, "watchdog (hang = stop feeding it)", wdt),
+    cmd!("clocks", "", Hardware, "measure the PIT clock against GP timer 2", |_| clocks()),
+    cmd!("peek", "<addr> [len]", Debug, "hexdump memory (mapped pages only)", peek),
+    cmd!("poke", "<addr> <value> [1|2|4]", Debug, "write memory (writable pages only)", poke),
+    cmd!("in", "<port> [1|2|4]", Debug, "read an I/O port", port_in),
+    cmd!("out", "<port> <value> [1|2|4]", Debug, "write an I/O port", port_out),
+    cmd!("crash", "<kind>", Debug, "fault on purpose: int3 ud gp div0 null wp overflow", crash),
+];
+
+// ---- system ------------------------------------------------------------------------------
+
+fn help() {
+    for group in Group::ALL {
+        println!("{}:", group.title());
+        for c in COMMANDS.iter().filter(|c| c.group == group) {
+            let left = format!("{} {}", c.name, c.usage);
+            println!("  {:<w$} {}", left, c.help, w = COMMANDS_HELP_WIDTH);
+        }
+    }
+}
+
+fn version() {
+    println!(
+        "elanOS {} ({} build), PIT clock {} Hz",
+        env!("CARGO_PKG_VERSION"),
+        if sc520::PRESENT { "board" } else { "qemu" },
+        pit::PIT_HZ
+    );
+}
+
+fn uptime() {
+    let ms = pit::uptime_ms();
+    let s = ms / 1000;
+    println!("up {}d {:02}:{:02}:{:02}.{:03}", s / 86400, s / 3600 % 24, s / 60 % 60, s % 60, ms % 1000);
+}
+
+fn echo(args: &mut Args) {
+    let words: Vec<&str> = args.collect();
+    println!("{}", words.join(" "));
+}
+
+fn boot() {
+    let b = multiboot::get();
+    if !b.from_multiboot {
+        println!("not booted via multiboot");
+        return;
+    }
+    println!("loader:  {}", b.loader());
+    println!("cmdline: {}", b.cmdline());
+    println!("lower/upper memory: {} / {} KiB", b.mem_lower_kib, b.mem_upper_kib);
+    println!("modules: {}", b.modules().len());
+}
+
+// ---- memory ------------------------------------------------------------------------------
+
+fn kib(bytes: u64) -> u64 {
+    bytes / 1024
+}
+
+fn mem() {
+    let boot = multiboot::get();
+    println!("memory map:");
+    for r in boot.regions() {
+        println!("  {:#010x}-{:#010x} {:>7} KiB  {}", r.base, r.base + r.len - 1, kib(r.len), r.kind_name());
+    }
+    let (usable, free) = frame::stats();
+    let page = mm::PAGE_SIZE as u64;
+    println!(
+        "frames: {} free / {} usable ({} / {} KiB), ram end {:#010x}",
+        free,
+        usable,
+        kib(free as u64 * page),
+        kib(usable as u64 * page),
+        frame::ram_end()
+    );
+    println!(
+        "kernel: {:#010x}-{:#010x} ({} KiB, ro below {:#010x}), stack guard {:#010x}",
+        mm::kernel_start(),
+        mm::kernel_end(),
+        kib((mm::kernel_end() - mm::kernel_start()) as u64),
+        mm::kernel_ro_end(),
+        mm::stack_guard()
+    );
+    let mapped = paging::mapped_pages();
+    println!(
+        "paging: page dir {:#010x}, {} pages mapped ({} KiB)",
+        paging::page_directory(),
+        mapped,
+        kib(mapped as u64 * page)
+    );
+    let h = heap::stats();
+    println!(
+        "heap: {:#010x}, {} KiB, {} bytes used, {} free block(s), largest {} KiB",
+        heap::HEAP_START,
+        kib(h.size as u64),
+        h.used,
+        h.holes,
+        kib(h.largest_hole as u64)
+    );
+}
+
+fn heaptest() {
+    let before = heap::stats();
+    {
+        // Growing vector (repeated realloc).
+        let mut v: Vec<u32> = Vec::new();
+        for i in 0..10_000 {
+            v.push(i);
+        }
+        let sum: u32 = v.iter().sum();
+        println!("vec: {} items, sum {} (expect 49995000)", v.len(), sum);
+
+        // Many small boxes freed in an interleaved order to exercise hole merging.
+        let mut boxes: Vec<Option<Box<[u8; 48]>>> = (0..500).map(|i| Some(Box::new([i as u8; 48]))).collect();
+        for i in (0..boxes.len()).step_by(2) {
+            boxes[i] = None;
+        }
+        println!("boxes: 250 of 500 freed -> {} free blocks", heap::stats().holes);
+        drop(boxes);
+
+        // Strings and formatting.
+        let s: String = (0..20).map(|i| format!("{:x}", i)).collect();
+        println!("string: {}", s);
+
+        // Over-aligned allocation.
+        #[repr(align(256))]
+        struct Aligned([u8; 300]);
+        let a = core::hint::black_box(Box::new(Aligned([7; 300])));
+        assert_eq!(a.0[299], 7);
+        let addr = &*a as *const Aligned as usize;
+        println!("aligned(256) box at {:#x} -> {}", addr, if addr % 256 == 0 { "ok" } else { "MISALIGNED" });
+    }
+    let after = heap::stats();
+    println!(
+        "heap used: {} -> {} bytes, free blocks {} -> {} ({})",
+        before.used,
+        after.used,
+        before.holes,
+        after.holes,
+        if after.used == before.used && after.holes == before.holes { "all freed, fully merged" } else { "LEAK?" }
+    );
+}
+
+// ---- SC520 hardware ----------------------------------------------------------------------
+
+fn not_present() {
+    println!("no SC520 in this build (qemu feature)");
+}
+
+fn sc520_info() {
+    let Some(i) = sc520::info() else { return not_present() };
+    println!("product id {:#04x} (0x00 = Elan SC520), stepping {}.{}", i.product, i.stepping.0, i.stepping.1);
+    match i.cpu_mhz {
+        Some(m) => println!("cpu clock {} MHz, cache {}", m, if i.write_through { "write-through" } else { "write-back" }),
+        None => println!("cpu clock: unknown CPUCTL setting"),
+    }
+    print!("reset status at boot {:#04x}:", i.reset_status);
+    for c in sc520::reset_causes(i.reset_status) {
+        print!(" [{}]", c);
+    }
+    println!();
+    println!("interrupt router: PIT0MAP={:#04x} UART1MAP={:#04x} (raw)", i.pit0_map, i.uart1_map);
+    println!("mmcr @ {:#010x}", sc520::MMCR_BASE);
+}
+
+fn led(args: &mut Args) {
+    if !sc520::PRESENT {
+        return not_present();
+    }
+    match args.next() {
+        Some("on") => {
+            sc520::set_heartbeat(false);
+            sc520::led(true);
+        }
+        Some("off") => sc520::set_heartbeat(false),
+        Some("heartbeat") => sc520::set_heartbeat(true),
+        None => println!(
+            "led {}{}",
+            if sc520::led_is_on() { "on" } else { "off" },
+            if sc520::heartbeat_enabled() { " (heartbeat)" } else { "" }
+        ),
+        _ => println!("usage: led on|off|heartbeat"),
+    }
+}
+
+fn gpio(args: &mut Args) {
+    if !sc520::PRESENT {
+        return not_present();
+    }
+    let Some(pin) = args.next() else {
+        println!("pin  mode  dir  level  note");
+        for n in 0..32u8 {
+            let p = sc520::pin(n).unwrap();
+            let note = if n == sc520::LED_PIN {
+                "error LED"
+            } else if sc520::SAFE_PINS & (1 << n) != 0 {
+                "free"
+            } else {
+                ""
+            };
+            println!(
+                "{:>3}  {:<4}  {:<3}  {:<5}  {}",
+                n,
+                if p.interface_fn { "fn" } else { "pio" },
+                if p.output { "out" } else { "in" },
+                if p.high { "high" } else { "low" },
+                note
+            );
+        }
+        return;
+    };
+    let Some(n) = parse_num(pin).filter(|&n| n < 32).map(|n| n as u8) else {
+        return println!("bad pin number: {}", pin);
+    };
+    let result = match args.next() {
+        None => {
+            let p = sc520::pin(n).unwrap();
+            return println!("pio{}: {} {}", n, if p.output { "out" } else { "in" }, if p.high { "high" } else { "low" });
+        }
+        Some("in") => sc520::set_direction(n, false),
+        Some("out") => sc520::set_direction(n, true),
+        Some("high") => sc520::set_level(n, true),
+        Some("low") => sc520::set_level(n, false),
+        Some(a) => return println!("unknown action {} (in|out|high|low)", a),
+    };
+    match result {
+        Ok(()) => {}
+        Err(sc520::GpioError::NotSafe) => println!("pio{} is not a free pin on the net4501 (free: 5-8, 11, 12, 21, 22)", n),
+        Err(sc520::GpioError::NotPresent) => not_present(),
+    }
+}
+
+fn wdt(args: &mut Args) {
+    if !sc520::PRESENT {
+        return not_present();
+    }
+    match args.next() {
+        None => {
+            let (secs, ctl, count) = sc520::watchdog_status().unwrap();
+            match secs {
+                Some(s) => println!("watchdog enabled, {} s timeout (ctl {:#06x}, count {:#010x})", s, ctl, count),
+                None => println!("watchdog disabled (ctl {:#06x})", ctl),
+            }
+        }
+        Some("on") => {
+            let secs = args.next().and_then(parse_num).unwrap_or(16);
+            let t = sc520::watchdog_enable(secs).unwrap();
+            println!("watchdog on: board resets if the kernel stops idling for {} s", t);
+        }
+        Some("off") => {
+            sc520::watchdog_disable();
+            println!("watchdog off");
+        }
+        Some("hang") => {
+            match sc520::watchdog_status().unwrap().0 {
+                Some(s) => println!("hanging with interrupts off; expect a watchdog reset within {} s", s),
+                None => println!("watchdog is off, so this hangs forever (use 'wdt on' first)"),
+            }
+            arch::halt_forever();
+        }
+        Some(a) => println!("usage: wdt [on [secs]|off|hang], not {}", a),
+    }
+}
+
+fn clocks() {
+    if !sc520::PRESENT {
+        return not_present();
+    }
+    println!("measuring for 2 s against GP timer 2 ({} Hz)...", sc520::GP_TIMER_HZ);
+    let Some(hz) = sc520::measure_pit_hz(2 * pit::TICK_HZ) else {
+        return println!("GP timer 2 isn't counting as expected (raw count {:#06x})", sc520::gp_count());
+    };
+    println!("PIT input clock: {} Hz measured", hz);
+    println!("  expected (Elan PLL) 1189161 Hz, PC standard 1193182 Hz, kernel uses {} Hz", pit::PIT_HZ);
+}
+
+// ---- debugging ---------------------------------------------------------------------------
+
+/// Check that [addr, addr+len) is mapped (and writable, if `write`), page by page.
+fn check_mapped(addr: u32, len: u32, write: bool) -> bool {
+    let Some(last) = addr.checked_add(len.max(1) - 1) else {
+        println!("range wraps past 4 GiB");
+        return false;
+    };
+    let mut page = addr & !0xFFF;
+    loop {
+        match paging::lookup(page) {
+            None => {
+                println!("{:#010x} is not mapped", page.max(addr));
+                return false;
+            }
+            Some((_, flags)) if write && flags & paging::WRITABLE == 0 => {
+                println!("{:#010x} is mapped read-only", page.max(addr));
+                return false;
+            }
+            _ => {}
+        }
+        if page >= (last & !0xFFF) {
+            return true;
+        }
+        page += 0x1000;
+    }
+}
+
+fn size_arg(arg: Option<&str>) -> Option<u32> {
+    match arg.map(parse_num) {
+        None => Some(4),
+        Some(Some(s @ (1 | 2 | 4))) => Some(s),
+        Some(_) => {
+            println!("size must be 1, 2 or 4");
+            None
+        }
+    }
+}
+
+fn peek(args: &mut Args) {
+    let Some(addr) = args.next().and_then(parse_num) else { return println!("usage: peek <addr> [len]") };
+    let len = args.next().and_then(parse_num).unwrap_or(64).min(4096);
+    if !check_mapped(addr, len, false) {
+        return;
+    }
+    for row in (0..len).step_by(16) {
+        let base = addr + row;
+        let n = (len - row).min(16);
+        let bytes: Vec<u8> = (0..n).map(|i| unsafe { ((base + i) as *const u8).read_volatile() }).collect();
+        print!("{:08x}  ", base);
+        for i in 0..16 {
+            match bytes.get(i) {
+                Some(b) => print!("{:02x} ", b),
+                None => print!("   "),
+            }
+            if i == 7 {
+                print!(" ");
+            }
+        }
+        print!(" |");
+        for &b in &bytes {
+            print!("{}", if (0x20..0x7F).contains(&b) { b as char } else { '.' });
+        }
+        println!("|");
+    }
+}
+
+fn poke(args: &mut Args) {
+    let (Some(addr), Some(value)) = (args.next().and_then(parse_num), args.next().and_then(parse_num)) else {
+        return println!("usage: poke <addr> <value> [1|2|4]");
+    };
+    let Some(size) = size_arg(args.next()) else { return };
+    if addr % size != 0 {
+        return println!("address must be {}-byte aligned", size);
+    }
+    if !check_mapped(addr, size, true) {
+        return;
+    }
+    unsafe {
+        match size {
+            1 => (addr as *mut u8).write_volatile(value as u8),
+            2 => (addr as *mut u16).write_volatile(value as u16),
+            _ => (addr as *mut u32).write_volatile(value),
+        }
+    }
+}
+
+fn port_in(args: &mut Args) {
+    let Some(p) = args.next().and_then(parse_num).filter(|&p| p <= 0xFFFF) else {
+        return println!("usage: in <port> [1|2|4]");
+    };
+    let Some(size) = size_arg(args.next()) else { return };
+    let v = unsafe {
+        match size {
+            1 => port::inb(p as u16) as u32,
+            2 => port::inw(p as u16) as u32,
+            _ => port::inl(p as u16),
+        }
+    };
+    println!("{:#06x}: {:#0w$x}", p, v, w = 2 + 2 * size as usize);
+}
+
+fn port_out(args: &mut Args) {
+    let (Some(p), Some(value)) = (args.next().and_then(parse_num), args.next().and_then(parse_num)) else {
+        return println!("usage: out <port> <value> [1|2|4]");
+    };
+    if p > 0xFFFF {
+        return println!("port must be <= 0xffff");
+    }
+    let Some(size) = size_arg(args.next()) else { return };
+    unsafe {
+        match size {
+            1 => port::outb(p as u16, value as u8),
+            2 => port::outw(p as u16, value as u16),
+            _ => port::outl(p as u16, value),
+        }
+    }
+}
+
+#[allow(unconditional_recursion)]
+#[inline(never)]
+fn recurse(depth: u32) -> u32 {
+    let frame = core::hint::black_box([depth; 64]); // 256 bytes per level
+    recurse(depth + 1).wrapping_add(frame[0])
+}
+
+fn crash(args: &mut Args) {
+    match args.next() {
+        Some("int3") => unsafe { asm!("int3") },
+        Some("ud") => unsafe { asm!("ud2") },
+        // 0x40 is past the end of our 5-entry GDT -> #GP with error code 0x40
+        Some("gp") => unsafe { asm!("mov ds, {0:x}", in(reg) 0x40u32) },
+        Some("div0") => unsafe {
+            asm!("div ecx", inout("eax") 1u32 => _, inout("edx") 0u32 => _, in("ecx") 0u32);
+        },
+        Some("null") => unsafe { asm!("mov {0}, [0]", out(reg) _, options(nostack)) },
+        Some("wp") => unsafe {
+            let target = mm::kernel_start() + 0x1000;
+            asm!("mov dword ptr [{0}], 0", in(reg) target, options(nostack));
+        },
+        Some("overflow") => {
+            println!("recursing...");
+            let n = recurse(0);
+            println!("{}", n); // unreachable
+        }
+        _ => println!("usage: crash int3|ud|gp|div0|null|wp|overflow (all but int3 halt)"),
+    }
+}

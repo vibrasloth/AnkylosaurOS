@@ -14,9 +14,13 @@ cargo build --release   # board build (Élan PIT clock, real SC520 hardware)
 Toolchain is pinned nightly (`rust-toolchain.toml`). The custom target `i486-none.json` targets
 a 486 CPU with no MMX/SSE, soft-float and 32-bit max atomics (the Élan has no CMPXCHG8B).
 
-In the shell, `help` lists commands. `mem` shows the memory map, frames, paging and heap;
-`int3`, `ud`, `gp`, `div0`, `null`, `wp` and `overflow` deliberately crash the kernel to show
-the fault reporting.
+In the shell, `help` lists commands. The line editor has history (up/down), cursor movement
+(left/right, Home/End), tab completion of command names and Ctrl-U/K/W/L/C. Ctrl-A is taken
+by both QEMU and picocom, so use Home instead (or press Ctrl-A twice).
+
+Handy commands: `mem` (memory map, frames, paging, heap), `peek`/`poke` (memory),
+`in`/`out` (I/O ports), and `crash int3|ud|gp|div0|null|wp|overflow` to show the fault
+reporting.
 
 ## Running on the board
 
@@ -58,7 +62,7 @@ Boot the **release** (board) build over PXE, then run:
 2. ✅ GDT / IDT / exceptions, PIC, PIT timer, interrupt-driven serial
 3. ✅ Memory map, frame allocator, paging, heap (`alloc`)
 4. 🔧 SC520 MMCR: error LED, watchdog, GPIO, GP timer 2, reset (written; needs hardware testing)
-5. Serial shell
+5. ✅ Serial shell: line editor, history, completion, peek/poke/in/out
 6. PCI + Am79C973 (pcnet) driver
 7. Networking via smoltcp: ping, HTTP status page
 8. ATA PIO driver for the CF card, FAT16 config

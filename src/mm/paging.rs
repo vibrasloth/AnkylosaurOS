@@ -107,11 +107,16 @@ pub fn unmap(virt: u32) -> Option<u32> {
 /// Physical address `virt` maps to, if mapped.
 #[allow(dead_code)]
 pub fn translate(virt: u32) -> Option<u32> {
+    lookup(virt).map(|(phys, _)| phys)
+}
+
+/// (physical address, PTE flags) for `virt`, if mapped.
+pub fn lookup(virt: u32) -> Option<(u32, u32)> {
     arch::without_interrupts(|| {
         let _g = LOCK.lock();
         unsafe {
             let e = pte(virt, false).ok()??;
-            (*e & PRESENT != 0).then(|| (*e & !0xFFF) | (virt & 0xFFF))
+            (*e & PRESENT != 0).then(|| ((*e & !0xFFF) | (virt & 0xFFF), *e & 0xFFF))
         }
     })
 }
