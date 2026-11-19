@@ -25,17 +25,19 @@ pub enum Group {
     System,
     Memory,
     Hardware,
+    Network,
     Debug,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::System, Group::Memory, Group::Hardware, Group::Debug];
+    pub const ALL: [Group; 5] = [Group::System, Group::Memory, Group::Hardware, Group::Network, Group::Debug];
 
     pub fn title(self) -> &'static str {
         match self {
             Group::System => "system",
             Group::Memory => "memory",
             Group::Hardware => "SC520 hardware (board build)",
+            Group::Network => "network",
             Group::Debug => "debugging (careful!)",
         }
     }
@@ -65,6 +67,16 @@ pub fn run() -> ! {
         let line = editor.read_line("elan> ", complete);
         execute(&line);
     }
+}
+
+/// Parse a dotted-quad IPv4 address.
+pub fn parse_ip(s: &str) -> Option<[u8; 4]> {
+    let mut ip = [0u8; 4];
+    let mut parts = s.split('.');
+    for b in ip.iter_mut() {
+        *b = parts.next()?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(ip)
 }
 
 /// Parse a number: `0x` prefix for hex, otherwise decimal.

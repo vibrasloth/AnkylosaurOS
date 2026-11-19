@@ -19,9 +19,7 @@ pub const PRESENT: u32 = 1 << 0;
 pub const WRITABLE: u32 = 1 << 1;
 #[allow(dead_code)]
 pub const USER: u32 = 1 << 2;
-#[allow(dead_code)]
 pub const WRITE_THROUGH: u32 = 1 << 3;
-#[allow(dead_code)] // MMCR / PCI MMIO mappings (milestones 4, 6)
 pub const NO_CACHE: u32 = 1 << 4;
 
 const CR0_WP: u32 = 1 << 16;
@@ -83,6 +81,24 @@ pub fn map(virt: u32, phys: u32, flags: u32) -> Result<(), MapError> {
         }
         invlpg(virt);
         Ok(())
+    })
+}
+
+/// Change the flags of an already-mapped page (e.g. make DMA memory uncached).
+pub fn set_flags(virt: u32, flags: u32) -> bool {
+    arch::without_interrupts(|| {
+        let _g = LOCK.lock();
+        let ok = unsafe {
+            match pte(virt, false) {
+                Ok(Some(e)) if *e & PRESENT != 0 => {
+                    *e = (*e & !0xFFF) | (flags & 0xFFF) | PRESENT;
+                    true
+                }
+                _ => false,
+            }
+        };
+        invlpg(virt);
+        ok
     })
 }
 

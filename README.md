@@ -55,6 +55,9 @@ Boot the **release** (board) build over PXE, then run:
 | `wdt hang` | board resets after ~4 s; next boot shows last reset `[watchdog]` |
 | `reboot` | board resets; next boot shows a software/programmable reset |
 | `mem` | real memory map from comBIOS + pxelinux; 32 or 64 MB |
+| `pci` | SC520 host bridge `1022:3000` + three `1022:2000` PCnet NICs (plus whatever is in the PCI slot) |
+| `nic` | eth0–eth2 as **Am79C973 PCnet-FAST III** (id `0x2625`), MACs matching the case label |
+| `arping eth0 <router-ip> <unused-ip-on-your-LAN>` | reply with the router's MAC; repeat on eth1/eth2 with a cable moved over |
 
 ## Roadmap
 
@@ -63,6 +66,6 @@ Boot the **release** (board) build over PXE, then run:
 3. ✅ Memory map, frame allocator, paging, heap (`alloc`)
 4. 🔧 SC520 MMCR: error LED, watchdog, GPIO, GP timer 2, reset (written; needs hardware testing)
 5. ✅ Serial shell: line editor, history, completion, peek/poke/in/out
-6. PCI + Am79C973 (pcnet) driver
+6. ✅ PCI + Am79C973 (pcnet) driver: `pci`, `nic`, `arping`
 7. Networking via smoltcp: ping, HTTP status page
 8. ATA PIO driver for the CF card, FAT16 config

@@ -64,7 +64,6 @@ impl Frames {
         None
     }
 
-    #[allow(dead_code)] // used by the pcnet driver (milestone 6)
     fn alloc_contiguous(&mut self, count: usize, align: usize) -> Option<usize> {
         let limit = (self.ram_end / PAGE_SIZE) as usize;
         let mut start = 0;
@@ -117,7 +116,6 @@ pub fn alloc_zeroed() -> Option<u32> {
 
 /// Allocate `count` physically contiguous frames, the first aligned to `align` frames.
 /// (For DMA buffers: the pcnet rings and packet buffers.)
-#[allow(dead_code)]
 pub fn alloc_contiguous(count: usize, align: usize) -> Option<u32> {
     arch::without_interrupts(|| FRAMES.lock().alloc_contiguous(count, align.max(1)))
         .map(|i| i as u32 * PAGE_SIZE)

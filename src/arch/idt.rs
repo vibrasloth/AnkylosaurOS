@@ -8,6 +8,7 @@ use super::gdt::{self, DOUBLE_FAULT_TSS, DescriptorTablePointer, KERNEL_CODE, KE
 use super::{pic, pit};
 use crate::drivers::uart;
 use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 global_asm!(
     r#"
@@ -94,6 +95,15 @@ impl TrapFrame {
 
 const IRQ_BASE: u32 = pic::MASTER_VECTOR as u32;
 
+/// Handlers for IRQs other than the timer (0) and COM1 (4), stored as fn pointers.
+/// One handler per line; a driver whose devices share a line handles all of them.
+static IRQ_HANDLERS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+
+/// Register `handler(irq)` for an IRQ line (replaces any previous one). Unmask it after.
+pub fn register_irq(irq: u8, handler: fn(u8)) {
+    IRQ_HANDLERS[irq as usize & 15].store(handler as usize, Ordering::Release);
+}
+
 static mut IDT: [u64; 256] = [0; 256];
 
 fn gate(handler: u32) -> u64 {
@@ -176,7 +186,13 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
                     crate::drivers::sc520::on_tick(pit::ticks());
                 }
                 4 => uart::handle_irq(),
-                _ => {}
+                n => {
+                    let h = IRQ_HANDLERS[n as usize].load(Ordering::Acquire);
+                    if h != 0 {
+                        let handler: fn(u8) = unsafe { core::mem::transmute(h) };
+                        handler(n);
+                    }
+                }
             }
             pic::eoi(irq);
         }

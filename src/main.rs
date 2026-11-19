@@ -67,7 +67,31 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
     );
     println!("serial console: COM1 @ {} baud, irq {}", drivers::uart::BAUD, drivers::uart::COM1_IRQ);
 
+    let pci = drivers::pci::init();
+    println!("pci: {} device(s)", pci.len());
+    let nics = drivers::pcnet::init();
+    for nic in drivers::pcnet::NICS.lock().iter() {
+        println!(
+            "{}: {} at io {:#06x} irq {}, mac {}",
+            nic.name,
+            drivers::pcnet::chip_name(nic.chip_id),
+            nic.io,
+            nic.irq,
+            drivers::pcnet::format_mac(&nic.mac)
+        );
+    }
+    if nics == 0 {
+        println!("net: no PCnet controllers found");
+    }
+
     shell::run()
+}
+
+/// Work done whenever the kernel is idle (from the shell's input wait): feed the watchdog,
+/// service the NICs.
+pub fn idle() {
+    drivers::sc520::watchdog_feed();
+    drivers::pcnet::idle_poll();
 }
 
 #[panic_handler]

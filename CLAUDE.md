@@ -67,6 +67,22 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Running the *board* build in QEMU is a useful smoke test (no faults), but the MMCR reads
   BIOS ROM bytes there, so the values are garbage.
 
+## PCI / network (src/drivers/pci.rs, pcnet.rs)
+- PCI config mechanism #1; `pci::init()` scans bus 0 and bridges once; `pci::devices()`.
+- pcnet: DWIO + SWSTYLE 2, 16 RX / 8 TX descriptors, 1536-byte buffers, all in one contiguous
+  DMA block mapped uncached (`paging::set_flags`). NICs are `eth0..` in PCI order in
+  `pcnet::NICS` (a Mutex: take it in normal context only).
+- The IRQ handler (registered via `idt::register_irq`; lines can be shared) only acks CSR0 and
+  sets `pcnet::PENDING`; descriptor work happens in `Nic::receive/transmit` from normal
+  context. All RAP+RDP/BDP pairs run with interrupts disabled.
+- `crate::idle()` (main.rs) is called from the shell's input wait: feeds the watchdog and
+  drains unclaimed RX frames. The timer also wakes the idle loop, so a lost NIC interrupt
+  costs at most 10 ms.
+- QEMU emulates the Am79C970A (chip id 0x2621); the board has the Am79C973 (0x2625).
+  slirp answers ARP for 10.0.2.2 (gateway) and 10.0.2.3 (DNS): `arping eth0 10.0.2.2 10.0.2.15`.
+- Gotcha: `M.lock().a != M.lock().b` deadlocks (the first guard lives to the end of the
+  statement). Take the guard once.
+
 ## Code conventions
 - Edition 2024: `#[unsafe(no_mangle)]`, explicit `unsafe {}` blocks inside `unsafe fn`.
 - Entry asm lives in `global_asm!` (Intel syntax) in `src/boot.rs`; no separate nasm step.

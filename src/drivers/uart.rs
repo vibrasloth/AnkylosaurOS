@@ -126,9 +126,18 @@ pub fn read_byte() -> u8 {
             arch::enable_interrupts();
             return b;
         }
-        // Nothing buffered: we're idle, so the system is healthy -> feed the watchdog.
-        // Then sleep until the next interrupt (UART or timer) and re-check.
-        super::sc520::watchdog_feed();
+        // Nothing buffered: run idle-time work (watchdog, network), then sleep until the
+        // next interrupt (UART, timer or NIC) and re-check.
+        arch::enable_interrupts();
+        crate::idle();
+        arch::disable_interrupts();
+        let pending = {
+            let rx = RX.lock();
+            rx.head != rx.tail
+        };
+        if pending {
+            continue;
+        }
         arch::enable_interrupts_and_halt();
     }
 }

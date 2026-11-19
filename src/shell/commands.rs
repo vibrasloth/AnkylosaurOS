@@ -1,8 +1,8 @@
 //! Shell command table and implementations.
 
-use super::{Args, COMMANDS_HELP_WIDTH, Command, Group, parse_num};
+use super::{Args, COMMANDS_HELP_WIDTH, Command, Group, parse_ip, parse_num};
 use crate::arch::{self, pit, port};
-use crate::drivers::sc520;
+use crate::drivers::{pci, pcnet, sc520};
 use crate::mm::{self, frame, heap, paging};
 use crate::{multiboot, print, println};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
@@ -33,6 +33,9 @@ pub static COMMANDS: &[Command] = &[
     cmd!("gpio", "[pin [in|out|high|low]]", Hardware, "show pins / drive a free pin", gpio),
     cmd!("wdt", "[on [secs]|off|hang]", Hardware, "watchdog (hang = stop feeding it)", wdt),
     cmd!("clocks", "", Hardware, "measure the PIT clock against GP timer 2", |_| clocks()),
+    cmd!("pci", "", Network, "list PCI devices", |_| pci_list()),
+    cmd!("nic", "[ethN]", Network, "network interfaces: chip, MAC, IRQ, counters", nic),
+    cmd!("arping", "<ethN> <ip> [src-ip]", Network, "send an ARP request, wait for the reply", arping),
     cmd!("peek", "<addr> [len]", Debug, "hexdump memory (mapped pages only)", peek),
     cmd!("poke", "<addr> <value> [1|2|4]", Debug, "write memory (writable pages only)", poke),
     cmd!("in", "<port> [1|2|4]", Debug, "read an I/O port", port_in),
@@ -305,6 +308,110 @@ fn clocks() {
     };
     println!("PIT input clock: {} Hz measured", hz);
     println!("  expected (Elan PLL) 1189161 Hz, PC standard 1193182 Hz, kernel uses {} Hz", pit::PIT_HZ);
+}
+
+// ---- network -----------------------------------------------------------------------------
+
+fn pci_list() {
+    println!("bus:dev.fn  vendor:device  class         irq  description");
+    for d in pci::devices() {
+        let irq = if d.irq_pin != 0 { format!("{}", d.irq_line) } else { String::from("-") };
+        println!(
+            " {:02x}:{:02x}.{}   {:04x}:{:04x}      {:02x}.{:02x}.{:02x} r{:02x} {:>4}  {}",
+            d.addr.bus,
+            d.addr.dev,
+            d.addr.func,
+            d.vendor,
+            d.device,
+            d.class,
+            d.subclass,
+            d.prog_if,
+            d.revision,
+            irq,
+            d.known_name().unwrap_or(d.class_name())
+        );
+        for (i, &bar) in d.bars.iter().enumerate().filter(|(_, b)| **b != 0) {
+            if bar & 1 == 1 {
+                println!("             BAR{}: I/O {:#06x}", i, bar & !3);
+            } else {
+                println!("             BAR{}: mem {:#010x}{}", i, bar & !0xF, if bar & 8 != 0 { " prefetchable" } else { "" });
+            }
+        }
+    }
+}
+
+fn nic(args: &mut Args) {
+    let want = args.next();
+    let nics = pcnet::NICS.lock();
+    if nics.is_empty() {
+        return println!("no network interfaces");
+    }
+    for (i, n) in nics.iter().enumerate().filter(|(_, n)| want.is_none_or(|w| w == n.name)) {
+        let s = n.stats(i);
+        println!(
+            "{}: {} (id {:#06x}), pci {:02x}:{:02x}.{}, io {:#06x}, irq {}",
+            n.name,
+            pcnet::chip_name(n.chip_id),
+            n.chip_id,
+            n.pci.bus,
+            n.pci.dev,
+            n.pci.func,
+            n.io,
+            n.irq
+        );
+        println!("  mac {}  csr0 {:#06x}  interrupts {}", pcnet::format_mac(&n.mac), n.csr0(), s.interrupts);
+        println!("  rx {} packets / {} bytes, {} errors, {} missed", s.rx_packets, s.rx_bytes, s.rx_errors, s.rx_missed);
+        println!("  tx {} packets / {} bytes, {} errors, {} ring full", s.tx_packets, s.tx_bytes, s.tx_errors, s.tx_ring_full);
+    }
+}
+
+fn arping(args: &mut Args) {
+    let (Some(ifname), Some(target)) = (args.next(), args.next().and_then(parse_ip)) else {
+        return println!("usage: arping <ethN> <ip> [src-ip]");
+    };
+    let src = args.next().and_then(parse_ip).unwrap_or([0; 4]);
+    let mut nics = pcnet::NICS.lock();
+    let Some(nic) = nics.iter_mut().find(|n| n.name == ifname) else {
+        return println!("no interface {}", ifname);
+    };
+
+    // Ethernet broadcast + ARP request "who has <target>? tell <src>".
+    let mut f = [0u8; 42];
+    f[0..6].copy_from_slice(&[0xFF; 6]);
+    f[6..12].copy_from_slice(&nic.mac);
+    f[12..14].copy_from_slice(&[0x08, 0x06]); // ethertype ARP
+    f[14..22].copy_from_slice(&[0, 1, 0x08, 0x00, 6, 4, 0, 1]); // Ethernet/IPv4, request
+    f[22..28].copy_from_slice(&nic.mac);
+    f[28..32].copy_from_slice(&src);
+    f[38..42].copy_from_slice(&target);
+
+    println!(
+        "ARP who-has {}.{}.{}.{} tell {}.{}.{}.{} on {}",
+        target[0], target[1], target[2], target[3], src[0], src[1], src[2], src[3], nic.name
+    );
+    let start = pit::ticks();
+    if !nic.transmit(&f) {
+        return println!("transmit failed (ring full?)");
+    }
+    while pit::ticks().wrapping_sub(start) < pit::TICK_HZ {
+        // Reply: ethertype ARP, opcode 2, sender IP == target.
+        let reply = nic.receive(|p| {
+            (p.len() >= 42 && p[12..14] == [0x08, 0x06] && p[20..22] == [0, 2] && p[28..32] == target).then(|| {
+                let mut mac = [0u8; 6];
+                mac.copy_from_slice(&p[22..28]);
+                mac
+            })
+        });
+        match reply {
+            Some(Some(mac)) => {
+                let ms = pit::ticks().wrapping_sub(start) * 1000 / pit::TICK_HZ;
+                return println!("reply: {}.{}.{}.{} is-at {}  ({} ms)", target[0], target[1], target[2], target[3], pcnet::format_mac(&mac), ms);
+            }
+            Some(None) => {}                          // some other frame; keep waiting
+            None => arch::enable_interrupts_and_halt(), // nothing yet: sleep until an IRQ/tick
+        }
+    }
+    println!("no reply within 1 s");
 }
 
 // ---- debugging ---------------------------------------------------------------------------
