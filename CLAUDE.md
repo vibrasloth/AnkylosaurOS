@@ -51,6 +51,22 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   double-fault TSS; vector 8 is a task gate so stack overflows are reported, not triple faults.
 - Multiboot info is copied into `multiboot::get()` (memory map, cmdline, loader, modules).
 
+## SC520 (src/drivers/sc520.rs)
+- Sources: NetBSD `sys/arch/i386/pci/elan520reg.h`, FreeBSD `sys/i386/i386/elan-mmcr.c` +
+  `sys/i386/include/elan_mmcr.h` (stable/13). Verify new registers against these; don't guess.
+- MMCR mapped uncached (PCD|PWT) by `sc520::init()`. `PRESENT = !cfg!(feature = "qemu")`:
+  every function is a no-op in QEMU builds but still compiled.
+- Error LED = PIO9 (PIOSET/PIOCLR 0x0200). Free pins on the net4501: PIO 5-8, 11, 12, 21, 22;
+  `set_direction`/`set_level` refuse anything else.
+- Watchdog: every WDTMRCTL write needs keys 0x3333,0xCCCC; feed = 0xAAAA,0x5555; clear GPECHO
+  around writes (silicon bug). Fed from the idle loop in `uart::read_byte`, so a busy-looping
+  or wedged kernel gets reset.
+- RESSTA is read+cleared at boot (reset cause). RESCFG bit 0 = software reset (`arch::reboot`).
+- GP timer 2 free-runs at 33.333 MHz/4 = 8.33 MHz (16-bit, wraps every 7.9 ms).
+- PIT clock on the Élan = 1189161 Hz (32768*45*25/31), not 1193182.
+- Running the *board* build in QEMU is a useful smoke test (no faults), but the MMCR reads
+  BIOS ROM bytes there, so the values are garbage.
+
 ## Code conventions
 - Edition 2024: `#[unsafe(no_mangle)]`, explicit `unsafe {}` blocks inside `unsafe fn`.
 - Entry asm lives in `global_asm!` (Intel syntax) in `src/boot.rs`; no separate nasm step.

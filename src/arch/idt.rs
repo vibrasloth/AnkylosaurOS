@@ -171,7 +171,10 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
                 return;
             }
             match irq {
-                0 => pit::tick(),
+                0 => {
+                    pit::tick();
+                    crate::drivers::sc520::on_tick(pit::ticks());
+                }
                 4 => uart::handle_irq(),
                 _ => {}
             }

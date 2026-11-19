@@ -37,6 +37,27 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
         mm::heap::HEAP_START
     );
 
+    drivers::sc520::init();
+    match drivers::sc520::info() {
+        Some(i) => {
+            print!("sc520: product {:#04x} stepping {}.{}, cpu ", i.product, i.stepping.0, i.stepping.1);
+            match i.cpu_mhz {
+                Some(m) => print!("{} MHz", m),
+                None => print!("? MHz"),
+            }
+            print!(", last reset:");
+            let mut causes = drivers::sc520::reset_causes(i.reset_status).peekable();
+            if causes.peek().is_none() {
+                print!(" [none recorded]");
+            }
+            for cause in causes {
+                print!(" [{}]", cause);
+            }
+            println!();
+        }
+        None => println!("sc520: not present (qemu build), LED/watchdog/GPIO disabled"),
+    }
+
     drivers::uart::enable_rx_interrupts();
     arch::enable_interrupts();
     println!(

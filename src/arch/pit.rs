@@ -3,10 +3,11 @@
 use super::port::outb;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-/// PIT input clock. The Élan SC520 derives it from its 33 MHz crystal, giving 1.1892 MHz
-/// instead of the PC-standard 1.193182 MHz (cf. Linux's old CONFIG_MELAN CLOCK_TICK_RATE).
+/// PIT input clock. The Élan SC520 derives it from its 32.768 kHz crystal by PLL:
+/// 32768 * 45 * 25 / 31 = 1189161.29 Hz (per FreeBSD elan-mmcr.c), instead of the
+/// PC-standard 1193182 Hz. Measure it on the board with the `clocks` shell command.
 #[cfg(not(feature = "qemu"))]
-pub const PIT_HZ: u32 = 1_189_200;
+pub const PIT_HZ: u32 = 1_189_161;
 #[cfg(feature = "qemu")]
 pub const PIT_HZ: u32 = 1_193_182;
 
@@ -14,8 +15,12 @@ pub const TICK_HZ: u32 = 100;
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
+pub const fn divisor() -> u32 {
+    (PIT_HZ + TICK_HZ / 2) / TICK_HZ
+}
+
 pub fn init() {
-    let divisor = (PIT_HZ + TICK_HZ / 2) / TICK_HZ;
+    let divisor = divisor();
     unsafe {
         outb(0x43, 0x34); // channel 0, lobyte/hibyte, mode 2 (rate generator), binary
         outb(0x40, divisor as u8);

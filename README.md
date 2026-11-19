@@ -35,12 +35,29 @@ sudo tools/pxe/serve.sh direct <iface>            # board cabled directly to thi
 In comBIOS: `boot f0` boots once from the network. `set BootDrive=F0 80 81 FF` makes the
 network the first boot device. After a rebuild, rerun `mkroot.sh` and power-cycle the board.
 
+## First hardware test (milestone 4 checklist)
+
+Boot the **release** (board) build over PXE, then run:
+
+| Command | Expect |
+|---|---|
+| boot banner | `sc520: product 0x00 ...`, `cpu 133 MHz`, last reset `[power-on]` |
+| `uptime` (twice, ~1 min apart) | advances and matches a wall clock. If it's stuck, the PIT→IRQ0 routing is the problem |
+| typing at the prompt | echoes. If not, the UART1→IRQ4 routing is the problem |
+| `led on` / `led off` / `led heartbeat` | error LED lights, turns off, blinks once a second |
+| `clocks` | ~1189161 Hz (Élan PLL), not 1193182 |
+| `gpio` | pin table; PIO9 = out (LED) |
+| `wdt on 4`, wait 10 s | nothing happens (the idle loop feeds it) |
+| `wdt hang` | board resets after ~4 s; next boot shows last reset `[watchdog]` |
+| `reboot` | board resets; next boot shows a software/programmable reset |
+| `mem` | real memory map from comBIOS + pxelinux; 32 or 64 MB |
+
 ## Roadmap
 
 1. ✅ Multiboot entry, 16550 serial console, `println!`
 2. ✅ GDT / IDT / exceptions, PIC, PIT timer, interrupt-driven serial
 3. ✅ Memory map, frame allocator, paging, heap (`alloc`)
-4. SC520 MMCR: error LED, watchdog, GPIO, GP timers, reset
+4. 🔧 SC520 MMCR: error LED, watchdog, GPIO, GP timer 2, reset (written; needs hardware testing)
 5. Serial shell
 6. PCI + Am79C973 (pcnet) driver
 7. Networking via smoltcp: ping, HTTP status page

@@ -1,7 +1,7 @@
 //! Minimal serial command shell. (Grows into the real shell in milestone 5.)
 
 use crate::arch::pit;
-use crate::drivers::uart;
+use crate::drivers::{sc520, uart};
 use crate::mm::{self, frame, heap, paging};
 use crate::{multiboot, print, println};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
@@ -51,8 +51,9 @@ fn read_line(buf: &mut [u8]) -> usize {
 }
 
 fn execute(cmd: &str) {
-    match cmd {
-        "" => {}
+    let mut args = cmd.split_whitespace();
+    let Some(name) = args.next() else { return };
+    match name {
         "help" => {
             println!("  help     this text");
             println!("  uptime   time since boot");
@@ -60,6 +61,13 @@ fn execute(cmd: &str) {
             println!("  mem      memory map, frames, paging, heap");
             println!("  boot     boot loader info");
             println!("  heaptest exercise the heap allocator");
+            println!("  reboot   reset the board");
+            println!("SC520 hardware (board build only):");
+            println!("  sc520    chip info, reset cause, interrupt routing");
+            println!("  led on|off|heartbeat   error LED (heartbeat = blink once a second)");
+            println!("  gpio [pin [in|out|high|low]]   show pins / drive a free pin");
+            println!("  wdt [on [secs]|off|hang]       watchdog; hang = stop feeding it");
+            println!("  clocks   measure the PIT input clock against GP timer 2");
             println!("crash tests (all halt except int3):");
             println!("  int3     breakpoint exception (resumes)");
             println!("  ud       invalid opcode");
@@ -78,6 +86,15 @@ fn execute(cmd: &str) {
         "mem" => mem(),
         "boot" => boot(),
         "heaptest" => heaptest(),
+        "reboot" => {
+            println!("rebooting...");
+            crate::arch::reboot();
+        }
+        "sc520" => sc520_info(),
+        "led" => led(args.next()),
+        "gpio" => gpio(args.next(), args.next()),
+        "wdt" => wdt(args.next(), args.next()),
+        "clocks" => clocks(),
         "int3" => unsafe { asm!("int3") },
         "ud" => unsafe { asm!("ud2") },
         "gp" => unsafe {
@@ -214,4 +231,136 @@ fn heaptest() {
         after.holes,
         if after.used == before.used && after.holes == before.holes { "all freed, fully merged" } else { "LEAK?" }
     );
+}
+
+fn not_present() {
+    println!("no SC520 in this build (qemu feature)");
+}
+
+fn sc520_info() {
+    let Some(i) = sc520::info() else { return not_present() };
+    println!("product id {:#04x} (0x00 = Elan SC520), stepping {}.{}", i.product, i.stepping.0, i.stepping.1);
+    match i.cpu_mhz {
+        Some(m) => println!("cpu clock {} MHz, cache {}", m, if i.write_through { "write-through" } else { "write-back" }),
+        None => println!("cpu clock: unknown CPUCTL setting"),
+    }
+    print!("reset status at boot {:#04x}:", i.reset_status);
+    for c in sc520::reset_causes(i.reset_status) {
+        print!(" [{}]", c);
+    }
+    println!();
+    println!("interrupt router: PIT0MAP={:#04x} UART1MAP={:#04x} (raw)", i.pit0_map, i.uart1_map);
+    println!("mmcr @ {:#010x}", sc520::MMCR_BASE);
+}
+
+fn led(arg: Option<&str>) {
+    if !sc520::PRESENT {
+        return not_present();
+    }
+    match arg {
+        Some("on") => {
+            sc520::set_heartbeat(false);
+            sc520::led(true);
+        }
+        Some("off") => sc520::set_heartbeat(false),
+        Some("heartbeat") => sc520::set_heartbeat(true),
+        None => println!(
+            "led {}{}",
+            if sc520::led_is_on() { "on" } else { "off" },
+            if sc520::heartbeat_enabled() { " (heartbeat)" } else { "" }
+        ),
+        _ => println!("usage: led on|off|heartbeat"),
+    }
+}
+
+fn gpio(pin: Option<&str>, action: Option<&str>) {
+    if !sc520::PRESENT {
+        return not_present();
+    }
+    let Some(pin) = pin else {
+        println!("pin  mode  dir  level  note");
+        for n in 0..32u8 {
+            let p = sc520::pin(n).unwrap();
+            let note = if n == sc520::LED_PIN {
+                "error LED"
+            } else if sc520::SAFE_PINS & (1 << n) != 0 {
+                "free"
+            } else {
+                ""
+            };
+            println!(
+                "{:>3}  {:<4}  {:<3}  {:<5}  {}",
+                n,
+                if p.interface_fn { "fn" } else { "pio" },
+                if p.output { "out" } else { "in" },
+                if p.high { "high" } else { "low" },
+                note
+            );
+        }
+        return;
+    };
+    let Ok(n) = pin.parse::<u8>() else { return println!("bad pin number: {}", pin) };
+    let result = match action {
+        None => {
+            match sc520::pin(n) {
+                Some(p) => println!("pio{}: {} {}", n, if p.output { "out" } else { "in" }, if p.high { "high" } else { "low" }),
+                None => println!("no such pin"),
+            }
+            return;
+        }
+        Some("in") => sc520::set_direction(n, false),
+        Some("out") => sc520::set_direction(n, true),
+        Some("high") => sc520::set_level(n, true),
+        Some("low") => sc520::set_level(n, false),
+        Some(a) => return println!("unknown action {} (in|out|high|low)", a),
+    };
+    match result {
+        Ok(()) => {}
+        Err(sc520::GpioError::NotSafe) => println!("pio{} is not a free pin on the net4501 (free: 5-8, 11, 12, 21, 22)", n),
+        Err(sc520::GpioError::NotPresent) => not_present(),
+    }
+}
+
+fn wdt(action: Option<&str>, arg: Option<&str>) {
+    if !sc520::PRESENT {
+        return not_present();
+    }
+    match action {
+        None => {
+            let (secs, ctl, count) = sc520::watchdog_status().unwrap();
+            match secs {
+                Some(s) => println!("watchdog enabled, {} s timeout (ctl {:#06x}, count {:#010x})", s, ctl, count),
+                None => println!("watchdog disabled (ctl {:#06x})", ctl),
+            }
+        }
+        Some("on") => {
+            let secs = arg.and_then(|a| a.parse().ok()).unwrap_or(16);
+            let t = sc520::watchdog_enable(secs).unwrap();
+            println!("watchdog on: board resets if the kernel stops idling for {} s", t);
+        }
+        Some("off") => {
+            sc520::watchdog_disable();
+            println!("watchdog off");
+        }
+        Some("hang") => {
+            match sc520::watchdog_status().unwrap().0 {
+                Some(s) => println!("hanging with interrupts off; expect a watchdog reset within {} s", s),
+                None => println!("watchdog is off, so this hangs forever (use 'wdt on' first)"),
+            }
+            crate::arch::halt_forever();
+        }
+        Some(a) => println!("usage: wdt [on [secs]|off|hang], not {}", a),
+    }
+}
+
+fn clocks() {
+    if !sc520::PRESENT {
+        return not_present();
+    }
+    println!("measuring for 2 s against GP timer 2 ({} Hz)...", sc520::GP_TIMER_HZ);
+    let Some(hz) = sc520::measure_pit_hz(2 * pit::TICK_HZ) else {
+        return println!("GP timer 2 isn't counting as expected (raw count {:#06x})", sc520::gp_count());
+    };
+    println!("PIT input clock: {} Hz measured", hz);
+    println!("  expected (Elan PLL) {} Hz, PC standard 1193182 Hz, kernel uses {} Hz", 1_189_161, pit::PIT_HZ);
 }

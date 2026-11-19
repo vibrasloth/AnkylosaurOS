@@ -48,6 +48,19 @@ pub fn enable_interrupts_and_halt() {
     unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
 }
 
+/// Reset the machine: SC520 RESCFG on the board; 8042 reset line, then a triple fault,
+/// elsewhere (QEMU with -no-reboot exits instead).
+pub fn reboot() -> ! {
+    disable_interrupts();
+    crate::drivers::sc520::reset();
+    unsafe {
+        port::outb(0x64, 0xFE);
+        let null_idt = gdt::DescriptorTablePointer { limit: 0, base: 0 };
+        asm!("lidt [{}]", "int3", in(reg) &null_idt, options(nostack));
+    }
+    halt_forever()
+}
+
 /// Halt the CPU forever with interrupts disabled.
 pub fn halt_forever() -> ! {
     loop {
