@@ -1,4 +1,4 @@
-# elanOS
+# AnkylosaurOS
 
 A from-scratch Rust kernel for the **Soekris net4501**: AMD Élan SC520 (486-class, 133 MHz),
 64 MB RAM, 3× National Semiconductor DP83816A NICs, serial console, CF storage.
@@ -7,7 +7,7 @@ A from-scratch Rust kernel for the **Soekris net4501**: AMD Élan SC520 (486-cla
 
 ```sh
 cargo qemu           # QEMU build (PC timer clock, SC520 stubs) booted in QEMU; Ctrl-A X to quit
-DEBUG=1 cargo qemu   # waits for gdb: gdb -ex 'target remote :1234' target/i486-none/debug/elanos
+DEBUG=1 cargo qemu   # waits for gdb: gdb -ex 'target remote :1234' target/i486-none/debug/ankylosauros
 cargo build --release   # board build (Élan PIT clock, real SC520 hardware)
 ```
 
@@ -28,7 +28,7 @@ The stack (smoltcp) runs on one interface, eth0 by default, configured by DHCP. 
 on the kernel command line (the `APPEND` line in `tools/pxe/pxelinux.cfg`):
 
 ```
-APPEND elanos.elf netif=eth1 ip=192.168.1.50/24,192.168.1.1
+APPEND ankylo.elf netif=eth1 ip=192.168.1.50/24,192.168.1.1
 ```
 
 In QEMU, `cargo qemu` forwards host port 4501 to the guest's web server:
@@ -50,7 +50,7 @@ lsblk -o NAME,SIZE,MODEL,TRAN                 # the 8 GB card shows up as e.g. /
 sudo dd if=target/disk.img of=/dev/sdX bs=1M conv=fsync status=progress
 ```
 
-The card then holds `ELANOS.CFG` (`netif=`, `ip=`), which you can edit from any PC.
+The card then holds `ANKYLO.CFG` (`netif=`, `ip=`), which you can edit from any PC.
 `syslinux.cfg`'s `APPEND` line overrides it. In comBIOS, boot from the CF with `boot 80`
 (or put `80` first in `BootDrive`).
 
@@ -59,7 +59,7 @@ the storage commands work there too: `disk`, `part`, `ls`, `cat`, `crc32`, `sect
 
 ### Updating the card over the network (`install`)
 
-Once the card boots elanOS, it never has to leave the board again:
+Once the card boots AnkylosaurOS, it never has to leave the board again:
 
 ```sh
 cargo build --release && tools/mkimage.sh     # new target/disk.img (16 MiB)
@@ -70,7 +70,7 @@ On the board: `install http://<pc-ip>:8000/disk.img`, answer `y`, then `reboot`.
 the whole image into RAM first and checks it (size, MBR, FAT partition), shows its CRC-32,
 then writes only the 32 KiB chunks that differ from what's on the card, flushes, reads
 everything back to verify, and remounts. A kernel-only change writes well under 1 MiB.
-`install -y` skips the question; `install_url=` in `ELANOS.CFG` lets you type just `install`.
+`install -y` skips the question; `install_url=` in `ANKYLO.CFG` lets you type just `install`.
 
 Rerunning `tools/mkimage.sh` while `serve-image.sh` runs is fine (it serves a symlink). If a
 card ever ends up unbootable, netboot (`boot f0` in comBIOS) and install again.
@@ -118,8 +118,8 @@ PXE in `proxy` mode works alongside a router that already hands out a PXE option
 | ✅ `ping <router-ip>` / `ping <board-ip>` from the PC | replies both ways (board → router verified) |
 | ✅ browse to `http://<board-ip>/` | status page; the LED links switch the error LED |
 | ✅ `disk` | the CF card's model/serial/size, flagged CompactFlash |
-| ✅ `part`, `ls`, `cat /ELANOS.CFG` | after booting from a card written with `mkimage.sh` (boots standalone: comBIOS → SYSLINUX → elanOS) |
-| ✅ `crc32 /elanos.elf` | matches `zlib.crc32` of the stripped kernel on the PC (board: 271220 bytes in 150 ms, ~1.8 MB/s) |
+| ✅ `part`, `ls`, `cat /ANKYLO.CFG` | after booting from a card written with `mkimage.sh` (boots standalone: comBIOS → SYSLINUX → AnkylosaurOS) |
+| ✅ `crc32 /ankylo.elf` | matches `zlib.crc32` of the stripped kernel on the PC (board: 271220 bytes in 150 ms, ~1.8 MB/s) |
 
 ## Reproducible builds
 
@@ -145,5 +145,5 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
 5. ✅ Serial shell: line editor, history, completion, peek/poke/in/out
 6. ✅ PCI + NIC drivers: DP83815/16 (board, verified) and PCnet (QEMU): `pci`, `nic`, `arping`
 7. ✅ Networking via smoltcp: DHCP/static, ping both ways, HTTP status page with LED control
-8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ELANOS.CFG, bootable CF image (verified on the board)
+8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ANKYLO.CFG, bootable CF image (verified on the board)
 9. ✅ `install`: update the CF card over the network (HTTP download, ATA writes, verify), verified on the board: 15.6 MiB in 3.2 s (~4.9 MB/s), compare + write + verify in 18 s

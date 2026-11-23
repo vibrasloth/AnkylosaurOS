@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a bootable CompactFlash image for the net4501:
 #   MBR (syslinux mbr.bin) + one bootable FAT16 partition containing SYSLINUX
-#   (ldlinux.sys/.c32), mboot.c32, the kernel, syslinux.cfg and ELANOS.CFG.
+#   (ldlinux.sys/.c32), mboot.c32, the kernel, syslinux.cfg and ANKYLO.CFG.
 #
 # Old-style DOS layout on purpose: 255 heads x 63 sectors, partition from sector 63 to the
 # end of the last whole cylinder, the layout old BIOSes expect when they guess the geometry
@@ -18,7 +18,7 @@ set -euo pipefail
 export MTOOLS_SKIP_CHECK=1
 
 cd "$(dirname "$0")/.."
-KERNEL="${1:-target/i486-none/release/elanos}"
+KERNEL="${1:-target/i486-none/release/ankylosauros}"
 SIZE_MB="${2:-16}"
 IMG=target/disk.img
 SYSLINUX="${SYSLINUX:-/usr/lib/syslinux/bios}"
@@ -35,7 +35,7 @@ PART_SECTORS=$((TOTAL - START))
 rm -f "$IMG"
 truncate -s $((TOTAL * 512)) "$IMG"
 echo "start=$START, size=$PART_SECTORS, type=6, bootable" | sfdisk -q "$IMG"
-mkfs.fat -F 16 -n ELANOS -g "$HEADS/$SPT" -h "$START" --offset "$START" "$IMG" $((PART_SECTORS / 2)) >/dev/null
+mkfs.fat -F 16 -n ANKYLO -g "$HEADS/$SPT" -h "$START" --offset "$START" "$IMG" $((PART_SECTORS / 2)) >/dev/null
 
 FS="$IMG@@$OFFSET"
 STRIPPED=$(mktemp)
@@ -44,11 +44,11 @@ objcopy --strip-debug "$KERNEL" "$STRIPPED"
 
 mcopy -i "$FS" "$SYSLINUX"/{ldlinux.c32,mboot.c32,libcom32.c32} ::/
 mcopy -i "$FS" tools/image/syslinux.cfg ::/syslinux.cfg
-mcopy -i "$FS" tools/image/elanos.cfg ::/ELANOS.CFG
-mcopy -i "$FS" "$STRIPPED" ::/elanos.elf
+mcopy -i "$FS" tools/image/ankylo.cfg ::/ANKYLO.CFG
+mcopy -i "$FS" "$STRIPPED" ::/ankylo.elf
 # A subdirectory with a long file name, to exercise the FAT driver.
 mmd -i "$FS" ::/docs
-mcopy -i "$FS" README.md "::/docs/elanOS README.md"
+mcopy -i "$FS" README.md "::/docs/AnkylosaurOS README.md"
 
 syslinux --offset "$OFFSET" --install "$IMG"
 dd if="$SYSLINUX/mbr.bin" of="$IMG" bs=440 count=1 conv=notrunc status=none

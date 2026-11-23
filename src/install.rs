@@ -141,7 +141,7 @@ fn mib(bytes: u64) -> String {
 pub fn run(url_arg: Option<&str>, assume_yes: bool) {
     let url_string = match url_arg.map(String::from).or_else(|| config::get("install_url")) {
         Some(u) => u,
-        None => return println!("usage: install <http://pc-ip:port/disk.img> [-y]  (or set install_url= in ELANOS.CFG)"),
+        None => return println!("usage: install <http://pc-ip:port/disk.img> [-y]  (or set install_url= in ANKYLO.CFG)"),
     };
     let url = match fetch::parse_url(&url_string) {
         Ok(u) => u,

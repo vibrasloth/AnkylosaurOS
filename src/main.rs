@@ -22,7 +22,7 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
     drivers::uart::init();
 
     println!();
-    println!("elanOS {} for Soekris net4501 (AMD Elan SC520)", env!("CARGO_PKG_VERSION"));
+    println!("AnkylosaurOS {} for Soekris net4501 (AMD Elan SC520)", env!("CARGO_PKG_VERSION"));
     #[cfg(feature = "qemu")]
     println!("(qemu build)");
 

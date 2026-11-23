@@ -2,7 +2,7 @@
 //! ICMP echo (answered by smoltcp itself), a `ping` client and a small HTTP status server.
 //!
 //! Boot-time config comes from the kernel command line (pxelinux/syslinux APPEND line), or
-//! /ELANOS.CFG on the boot disk (see config.rs):
+//! /ANKYLO.CFG on the boot disk (see config.rs):
 //!   netif=eth1                         interface to use (default eth0)
 //!   ip=dhcp                            (default)
 //!   ip=192.168.1.50/24,192.168.1.1     static address and gateway
@@ -258,7 +258,7 @@ pub fn ping(target: Ipv4Address, count: u32) {
         }
     }
     let caps = ChecksumCapabilities::default();
-    let payload = *b"elanOS ping from a Soekris net4501 ";
+    let payload = *b"AnkylosaurOS ping from a Soekris net4501 ";
     let (mut sent, mut received) = (0u32, 0u32);
     println!("PING {}: {} data bytes", target, payload.len());
 

@@ -1,4 +1,4 @@
-# elanOS — Rust kernel for the Soekris net4501
+# AnkylosaurOS — Rust kernel for the Soekris net4501
 
 From-scratch `no_std` kernel for one specific board. Learning/tinkering project, not a router.
 See README.md for the user-facing workflow and the roadmap (keep its checklist updated).
@@ -24,10 +24,10 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - `cargo qemu` (alias for `run --features qemu`) boots in QEMU via `tools/qemu-run.sh`
   (`-cpu 486 -m 32`, 3× pcnet NICs with option ROMs disabled). Exit QEMU with Ctrl-A X.
 - `DEBUG=1 cargo qemu` → QEMU waits for gdb on :1234. Resolve dumped EIPs with
-  `addr2line -fe target/i486-none/debug/elanos <eip>`.
+  `addr2line -fe target/i486-none/debug/ankylosauros <eip>`.
 - Non-interactive QEMU check (for verifying changes): pipe input and use a timeout, write output
   to a file, strip `\r` and ANSI codes, e.g.
-  `(sleep 3) | timeout 5 tools/qemu-run.sh target/i486-none/debug/elanos > log 2>&1`.
+  `(sleep 3) | timeout 5 tools/qemu-run.sh target/i486-none/debug/ankylosauros > log 2>&1`.
 - PXE path: `tools/pxe/mkroot.sh` → `target/tftp/`; `tools/pxe/qemu-test.sh` tests it in QEMU;
   `sudo tools/pxe/serve.sh proxy|direct <iface>` serves the real board (needs the user — sudo).
 
@@ -39,7 +39,7 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   alloc) with `compiler-builtins-mem`.
 - `build.rs` passes `-Tlinker.ld`. Kernel loads at 1 MiB; `.multiboot` must stay first in `.text`.
 - After changing codegen-related settings, verify no non-486 instructions slipped in:
-  `objdump -d target/i486-none/debug/elanos | grep -E '\b(cmov|rdtsc|cmpxchg8b|cpuid|xmm)'`
+  `objdump -d target/i486-none/debug/ankylosauros | grep -E '\b(cmov|rdtsc|cmpxchg8b|cpuid|xmm)'`
   must print nothing.
 - Toolchain is pinned to `nightly-2026-11-19`; all crates (incl. std's, for build-std) are
   vendored in `vendor/` and `.cargo/config.toml` replaces crates.io with it. Adding or bumping a
@@ -71,6 +71,11 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   around writes (silicon bug). Fed from the idle loop in `uart::read_byte`, so a busy-looping
   or wedged kernel gets reset.
 - RESSTA is read+cleared at boot (reset cause); verified: watchdog bit survives to the next boot. RESCFG bit 0 = software reset (`arch::reboot`), verified; it leaves RESSTA at 0, as does power-on.
+  A triple fault (`crash triple`) is recorded as CPU shutdown (verified), so any reset that
+  shows `[none recorded]` without a `reboot` was not a kernel crash or the watchdog.
+- Open issue (2026-11-22): 3 unexplained resets ([none recorded]) during `install` downloads.
+  `stress cpu 300` and `stress net` (20 x 16 MiB, CRCs correct) passed. `install` is the only
+  thing that writes most of RAM (RamImage frames): suspect RAM / memory map, else power.
 - GP timer 2 free-runs at 33.333 MHz/4 = 8.33 MHz (16-bit, wraps every 7.9 ms).
 - PIT clock on the Élan = 1189161 Hz (32768*45*25/31), not 1193182.
 - Running the *board* build in QEMU is a useful smoke test (no faults), but the MMCR reads
@@ -106,7 +111,7 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - QEMU: host port 4501 → guest :80 on eth0 (`HTTP_PORT` env). Test with curl while the kernel
   runs in the background. smoltcp answers ICMP echo itself; slirp answers ping to 10.0.2.2.
 - `mkroot.sh` strips debug info from the served kernel (6.5 MB → ~220 KB); use the
-  unstripped `target/i486-none/release/elanos` for `addr2line`.
+  unstripped `target/i486-none/release/ankylosauros` for `addr2line`.
 - Gotcha: `M.lock().a != M.lock().b` deadlocks (the first guard lives to the end of the
   statement). Take the guard once.
 
@@ -120,7 +125,7 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   end in 55 AA). FAT12/16/32 read-only, LFN with checksum check, case-insensitive paths.
 - Reading a file reserves its exact size up front with `try_reserve_exact`. Growing a Vec
   per cluster doubled capacity and ran the 4 MiB heap out of memory (kernel panic).
-- `config::get(key)`: kernel cmdline first, then /ELANOS.CFG (`key=value`, `#` comments).
+- `config::get(key)`: kernel cmdline first, then /ANKYLO.CFG (`key=value`, `#` comments).
   `net::init` uses `netif` and `ip`.
 - `tools/mkimage.sh` → `target/disk.img` (MBR, FAT16 from sector 63 to a cylinder boundary at
   255/63, SYSLINUX); verified booting standalone on the board from the CF card.
@@ -154,8 +159,9 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   usage, group, help, `fn(&mut Args)`). `help` and tab completion come from the table. Parse
   numbers with `shell::parse_num` (`0x` hex or decimal). Memory-touching debug commands must
   check `paging::lookup` first so typos can't fault.
-- `crash int3|ud|gp|div0|null|wp|overflow` doubles as a regression test for fault handling
-  after touching arch/ or mm/.
+- `crash int3|ud|gp|div0|null|wp|overflow|triple` doubles as a regression test for fault
+  handling after touching arch/ or mm/ (`triple` resets the board on purpose).
+- `stress cpu <secs>` / `stress net <url> [n]`: load tests for chasing resets (watchdog fed).
 - Testing the editor in QEMU: Ctrl-A is QEMU's monitor escape (also picocom's), so send Home
   (`\033[H`) instead. When rendering captured output, drop ANSI escapes and keep the text after
   the last `\r` on each line.

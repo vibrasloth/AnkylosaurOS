@@ -5,7 +5,7 @@
 #   tools/serve-image.sh [iface] [port]     (defaults: the default-route interface, 8000)
 #
 # Then on the board: install http://<this-pc>:8000/disk.img   (or set install_url= in
-# ELANOS.CFG and just type `install`). Ctrl-C to stop.
+# ANKYLO.CFG and just type `install`). Ctrl-C to stop.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IFACE="${1:-$(ip route show default | awk '{print $5; exit}')}"

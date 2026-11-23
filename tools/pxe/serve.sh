@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Serve elanOS to the net4501 over PXE with dnsmasq. Needs root (ports 67/69).
+# Serve AnkylosaurOS to the net4501 over PXE with dnsmasq. Needs root (ports 67/69).
 #
 #   sudo tools/pxe/serve.sh proxy  <iface>   # board on your LAN: the router keeps doing
 #                                            # DHCP, we only answer PXE requests + TFTP
@@ -16,7 +16,7 @@ MODE="${1:?usage: serve.sh proxy|direct <iface>}"
 IFACE="${2:?usage: serve.sh proxy|direct <iface>}"
 cd "$(dirname "$0")/../.."
 ROOT="$(realpath target/tftp)"
-[[ -f "$ROOT/elanos.elf" ]] || { echo "run tools/pxe/mkroot.sh first" >&2; exit 1; }
+[[ -f "$ROOT/ankylo.elf" ]] || { echo "run tools/pxe/mkroot.sh first" >&2; exit 1; }
 
 args=(
     --no-daemon --log-dhcp --port=0
@@ -29,7 +29,7 @@ proxy)
     net=$(ip -4 -o addr show dev "$IFACE" | awk '{print $4}' | head -1)
     [[ -n "$net" ]] || { echo "no IPv4 address on $IFACE" >&2; exit 1; }
     base=${net%/*}
-    args+=(--dhcp-range="${base%.*}.0,proxy" --pxe-service=x86PC,"elanOS",pxelinux)
+    args+=(--dhcp-range="${base%.*}.0,proxy" --pxe-service=x86PC,"AnkylosaurOS",pxelinux)
     ;;
 direct)
     if ! ip -4 addr show dev "$IFACE" | grep -q 10.45.1.1; then

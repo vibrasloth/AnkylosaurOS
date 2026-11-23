@@ -51,12 +51,13 @@ pub static COMMANDS: &[Command] = &[
     cmd!("crc32", "<path>", Storage, "size and CRC-32 of a file (compare with zlib.crc32)", crc32),
     cmd!("sector", "<lba> [count]", Storage, "hexdump raw sectors of hda", sector),
     cmd!("install", "[url] [-y]", Storage, "download a disk image and write it to the CF card", install),
-    cmd!("config", "", System, "settings from the kernel cmdline and ELANOS.CFG", |_| config()),
+    cmd!("config", "", System, "settings from the kernel cmdline and ANKYLO.CFG", |_| config()),
     cmd!("peek", "<addr> [len]", Debug, "hexdump memory (mapped pages only)", peek),
     cmd!("poke", "<addr> <value> [1|2|4]", Debug, "write memory (writable pages only)", poke),
     cmd!("in", "<port> [1|2|4]", Debug, "read an I/O port", port_in),
     cmd!("out", "<port> <value> [1|2|4]", Debug, "write an I/O port", port_out),
-    cmd!("crash", "<kind>", Debug, "fault on purpose: int3 ud gp div0 null wp overflow", crash),
+    cmd!("crash", "<kind>", Debug, "fault on purpose: int3 ud gp div0 null wp overflow triple", crash),
+    cmd!("stress", "cpu <secs> | net <url> [count]", Debug, "load test: busy CPU, or repeated downloads", stress),
 ];
 
 // ---- system ------------------------------------------------------------------------------
@@ -73,7 +74,7 @@ fn help() {
 
 fn version() {
     println!(
-        "elanOS {} ({} build), PIT clock {} Hz",
+        "AnkylosaurOS {} ({} build), PIT clock {} Hz",
         env!("CARGO_PKG_VERSION"),
         if sc520::PRESENT { "board" } else { "qemu" },
         pit::PIT_HZ
@@ -766,7 +767,15 @@ fn crash(args: &mut Args) {
             let n = recurse(0);
             println!("{}", n); // unreachable
         }
-        _ => println!("usage: crash int3|ud|gp|div0|null|wp|overflow (all but int3 halt)"),
+        Some("triple") => {
+            // An empty IDT: the breakpoint can't be delivered (#GP), neither can the #GP
+            // (#DF), nor the #DF -> CPU shutdown. The SC520 turns that into a reset; the next
+            // boot's "last reset" shows what RESSTA recorded for it.
+            println!("triple fault: the board resets now");
+            let empty_idt = [0u16; 3]; // limit 0, base 0
+            unsafe { asm!("cli", "lidt [{0}]", "int3", in(reg) empty_idt.as_ptr(), options(nostack)) };
+        }
+        _ => println!("usage: crash int3|ud|gp|div0|null|wp|overflow|triple (all but int3 halt or reset)"),
     }
 }
 
@@ -781,3 +790,62 @@ fn install(args: &mut Args) {
     }
     crate::install::run(url, yes);
 }
+
+/// Load tests for chasing resets: `stress cpu` keeps the CPU busy without network traffic;
+/// `stress net` downloads a URL repeatedly (discarding it, nothing touches the disk).
+/// Both feed the watchdog and stop on Ctrl-C.
+fn stress(args: &mut Args) {
+    match args.next() {
+        Some("cpu") => {
+            let secs = args.next().and_then(parse_num).unwrap_or(60) as u64;
+            println!("busy CPU for {} s (no hlt, no network polling); Ctrl-C stops", secs);
+            let data = alloc::vec![0x5Au8; 64 * 1024];
+            let start = pit::uptime_ms();
+            let mut rounds = 0u32;
+            let mut crc = 0;
+            while pit::uptime_ms() - start < secs * 1000 {
+                sc520::watchdog_feed();
+                crc = crate::crc::crc32(&data);
+                rounds += 1;
+                if rounds % 64 == 0 {
+                    print!("\r  {} s, {} MiB checksummed", (pit::uptime_ms() - start) / 1000, rounds / 16);
+                }
+                if crate::drivers::uart::try_read() == Some(0x03) {
+                    println!("\n^C");
+                    break;
+                }
+            }
+            println!("\ndone: {} rounds, still alive (crc {:08x})", rounds, crc);
+        }
+        Some("net") => {
+            let Some(url) = args.next() else { return println!("usage: stress net <url> [count]") };
+            let count = args.next().and_then(parse_num).unwrap_or(10);
+            let url = match crate::net::fetch::parse_url(url) {
+                Ok(u) => u,
+                Err(e) => return println!("stress: {}", e),
+            };
+            for i in 1..=count {
+                let start = pit::uptime_ms();
+                let mut crc = crate::crc::Crc32::new();
+                match crate::net::fetch::get(&url, |_| Ok(()), |d| {
+                    crc.update(d);
+                    Ok(())
+                }) {
+                    Ok(n) => {
+                        let ms = (pit::uptime_ms() - start).max(1);
+                        println!("  {}/{}: {} bytes in {} ms ({} KiB/s), crc {:08x}", i, count, n, ms, n * 1000 / 1024 / ms, crc.finish());
+                    }
+                    Err(e) => {
+                        println!("  {}/{}: {}", i, count, e);
+                        if e == "interrupted" {
+                            break;
+                        }
+                    }
+                }
+            }
+            println!("done, still alive");
+        }
+        _ => println!("usage: stress cpu <secs> | stress net <url> [count]"),
+    }
+}
+

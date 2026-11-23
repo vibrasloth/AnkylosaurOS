@@ -1,12 +1,12 @@
 //! Kernel configuration: `key=value` settings from the kernel command line, falling back to
-//! /ELANOS.CFG on the boot disk (`#` comments, one setting per line).
+//! /ANKYLO.CFG on the boot disk (`#` comments, one setting per line).
 
 use crate::{fs, multiboot};
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Once;
 
-pub const FILE: &str = "/ELANOS.CFG";
+pub const FILE: &str = "/ANKYLO.CFG";
 
 static FILE_SETTINGS: Once<Vec<(String, String)>> = Once::new();
 

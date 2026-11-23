@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot target/disk.img (from tools/mkimage.sh) in QEMU the way the board boots its CF card:
-# BIOS -> MBR -> SYSLINUX -> mboot.c32 -> elanOS. Exit with Ctrl-A X.
+# BIOS -> MBR -> SYSLINUX -> mboot.c32 -> AnkylosaurOS. Exit with Ctrl-A X.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IMG="${1:-target/disk.img}"

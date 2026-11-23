@@ -166,10 +166,10 @@ fn status_page(count: u32) -> String {
     let _ = write!(
         s,
         "<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=5>\
-         <title>elanOS on net4501</title>\
+         <title>AnkylosaurOS on net4501</title>\
          <style>body{{font-family:monospace;margin:2em;background:#111;color:#ddd}}\
          a{{color:#6cf}}h1{{font-size:1.2em}}td{{padding:0 1em 0 0}}</style></head><body>\
-         <h1>elanOS {} on a Soekris net4501 ({} build)</h1>\
+         <h1>AnkylosaurOS {} on a Soekris net4501 ({} build)</h1>\
          <table><tr><td>uptime</td><td>{}d {:02}:{:02}:{:02}</td></tr>\
          <tr><td>memory</td><td>{} KiB free of {} KiB, heap {} bytes used</td></tr>\
          <tr><td>requests</td><td>{}</td></tr>",

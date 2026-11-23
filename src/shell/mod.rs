@@ -67,7 +67,7 @@ pub fn run() -> ! {
     println!("type 'help' for commands; arrows/history/tab completion work.");
     let mut editor = editor::Editor::new();
     loop {
-        let line = editor.read_line("elan> ", complete);
+        let line = editor.read_line("ankylo> ", complete);
         execute(&line);
     }
 }

@@ -63,7 +63,7 @@ pub fn get(
     // Ephemeral port: varies per call so a new connection never collides with an old one.
     let local_port = 49152 + (pit::ticks() % 16000) as u16;
     let request = format!(
-        "GET {} HTTP/1.0\r\nHost: {}:{}\r\nUser-Agent: elanOS\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.0\r\nHost: {}:{}\r\nUser-Agent: AnkylosaurOS\r\nConnection: close\r\n\r\n",
         url.path, url.host, url.port
     );
 

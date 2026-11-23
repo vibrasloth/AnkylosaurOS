@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot a kernel ELF in QEMU configured to resemble a Soekris net4501.
-# Used as the cargo runner: `cargo run` -> tools/qemu-run.sh target/.../elanos
+# Used as the cargo runner: `cargo run` -> tools/qemu-run.sh target/.../ankylosauros
 # Exit QEMU with Ctrl-A X.  DEBUG=1 waits for gdb on :1234.
 set -euo pipefail
 
