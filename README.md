@@ -83,19 +83,19 @@ PXE in `proxy` mode works alongside a router that already hands out a PXE option
 
 | Command | Expect |
 |---|---|
-| boot banner | `sc520: product 0x00 ...`, `cpu 133 MHz`, last reset `[power-on]` |
-| `uptime` (twice, ~1 min apart) | advances and matches a wall clock. If it's stuck, the PIT→IRQ0 routing is the problem |
+| ✅ boot banner | `sc520: product 0x00 ...`, `cpu 133 MHz`, last reset `[none recorded]` after power-on (comBIOS/SYS_RST leave RESSTA at 0), `[watchdog]` after a watchdog reset |
+| ✅ `uptime` (twice, ~1 min apart) | advances and matches a wall clock. If it's stuck, the PIT→IRQ0 routing is the problem |
 | ✅ typing at the prompt | echoes. If not, the UART1→IRQ4 routing is the problem (board: UART1MAP=0x0c, PIT0MAP=0x01) |
-| `led on` / `led off` / `led heartbeat` | error LED lights, turns off, blinks once a second |
-| `clocks` | ~1189161 Hz (Élan PLL), not 1193182 |
+| ✅ `led on` / `led off` / `led heartbeat` | error LED lights, turns off, blinks once a second |
+| ✅ `clocks` | ~1189161 Hz (Élan PLL), not 1193182 (board measured 1189104 Hz, 48 ppm) |
 | `gpio` | pin table; PIO9 = out (LED) |
 | `wdt on 4`, wait 10 s | nothing happens (the idle loop feeds it) |
-| `wdt hang` | board resets after ~4 s; next boot shows last reset `[watchdog]` |
-| `reboot` | board resets; next boot shows a software/programmable reset |
-| `mem` | real memory map from comBIOS + pxelinux; 32 or 64 MB |
+| ✅ `wdt hang` | board resets after ~4 s; next boot shows last reset `[watchdog]` |
+| ✅ `reboot` | board resets. RESSTA reads 0 afterwards (SYS_RST clears it, like power-on), so the banner says `[none recorded]` |
+| ✅ `mem` | real memory map from comBIOS + pxelinux; this board has 64 MB |
 | ✅ `pci` | SC520 host bridge `1022:3000` + three `100b:0020` DP8381x NICs at 00:12–00:14, irq 10/11/5 |
 | ✅ `nic` | eth0–eth2 as **DP83816A** (srr `0x0505`), MACs `00:00:24:cb:0b:74`–`76`, link speed/duplex |
-| `arping eth0 <router-ip> <unused-ip-on-your-LAN>` | reply with the router's MAC; repeat on eth1/eth2 with a cable moved over |
+| ✅ `arping eth0 <router-ip> <unused-ip-on-your-LAN>` | reply with the router's MAC; repeat on eth1/eth2 with a cable moved over |
 | ✅ `ifconfig` (a few seconds after boot) | a DHCP lease from your router |
 | ✅ `ping <router-ip>` / `ping <board-ip>` from the PC | replies both ways (board → router verified) |
 | ✅ browse to `http://<board-ip>/` | status page; the LED links switch the error LED |

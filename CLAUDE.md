@@ -70,7 +70,7 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Watchdog: every WDTMRCTL write needs keys 0x3333,0xCCCC; feed = 0xAAAA,0x5555; clear GPECHO
   around writes (silicon bug). Fed from the idle loop in `uart::read_byte`, so a busy-looping
   or wedged kernel gets reset.
-- RESSTA is read+cleared at boot (reset cause). RESCFG bit 0 = software reset (`arch::reboot`).
+- RESSTA is read+cleared at boot (reset cause); verified: watchdog bit survives to the next boot. RESCFG bit 0 = software reset (`arch::reboot`), verified; it leaves RESSTA at 0, as does power-on.
 - GP timer 2 free-runs at 33.333 MHz/4 = 8.33 MHz (16-bit, wraps every 7.9 ms).
 - PIT clock on the Élan = 1189161 Hz (32768*45*25/31), not 1193182.
 - Running the *board* build in QEMU is a useful smoke test (no faults), but the MMCR reads
