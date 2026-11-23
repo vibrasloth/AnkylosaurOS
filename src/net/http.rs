@@ -7,7 +7,7 @@
 //! in TIME-WAIT. Each connection: read the request head, send one response, close.
 
 use crate::arch::pit;
-use crate::drivers::{pcnet, sc520};
+use crate::drivers::{nic, sc520};
 use crate::mm::{frame, heap};
 use alloc::format;
 use alloc::string::String;
@@ -185,14 +185,14 @@ fn status_page(count: u32) -> String {
         count
     );
 
-    if let Some(nics) = pcnet::NICS.try_lock() {
+    if let Some(nics) = nic::NICS.try_lock() {
         for (i, n) in nics.iter().enumerate() {
             let st = n.stats(i);
             let _ = write!(
                 s,
                 "<tr><td>{}</td><td>{} rx {} / tx {} packets, {} rx errors</td></tr>",
                 n.name,
-                pcnet::format_mac(&n.mac),
+                nic::format_mac(&n.mac),
                 st.rx_packets,
                 st.tx_packets,
                 st.rx_errors

@@ -6,8 +6,13 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 ## Hardware (the only target that matters)
 - CPU: AMD Élan SC520, Am5x86 core = **486-class**, 133 MHz. Has x87 FPU. **No** TSC (`rdtsc`),
   CMPXCHG8B, CMOV, CPUID-dependent features, MMX or SSE.
-- RAM: 32–64 MB SDRAM (user's board reports ~32 MB). NICs: 3× AMD Am79C973 (PCnet-FAST III).
-- Console: COM1 (0x3F8, 16550-compatible), **19200 8N1** — comBIOS default. No video at all.
+- RAM: 64 MB SDRAM (verified). NICs: 3× National Semiconductor **DP83816A** (PCI 100b:0020,
+  srr 0x0505) at 00:12–00:14, I/O 0xe000/0xe100/0xe200, IRQ 10/11/5, MACs 00:00:24:cb:0b:74–76.
+  (Not the Am79C973 an early assumption said; QEMU can't emulate these.)
+- Console: COM1 (0x3F8, 16550-compatible), **19200 8N1**. The board's comBIOS was at 9600
+  (old FreeBSD install) and was switched with `set ConSpeed=19200`. No video at all.
+- comBIOS boot order `BootDrive` (80 = CF, F0 = PXE); `boot f0` netboots once. PXE proxy mode
+  works next to the LAN's own PXE option (netboot.xyz).
 - Storage: 8 GB CF card in true-IDE mode (known good with this board). Firmware: comBIOS.
 - SC520 MMCR (memory-mapped config registers) at `0xFFFEF000`: error LED, watchdog, PIO/GPIO,
   GP timers, SDRAM config, interrupt routing, reset. **Not emulated by QEMU**: gate behind the
@@ -71,18 +76,25 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Running the *board* build in QEMU is a useful smoke test (no faults), but the MMCR reads
   BIOS ROM bytes there, so the values are garbage.
 
-## PCI / network (src/drivers/pci.rs, pcnet.rs)
+## PCI / network (src/drivers/pci.rs, nic.rs, dp83815.rs, pcnet.rs)
 - PCI config mechanism #1; `pci::init()` scans bus 0 and bridges once; `pci::devices()`.
-- pcnet: DWIO + SWSTYLE 2, 16 RX / 8 TX descriptors, 1536-byte buffers, all in one contiguous
-  DMA block mapped uncached (`paging::set_flags`). NICs are `eth0..` in PCI order in
-  `pcnet::NICS` (a Mutex: take it in normal context only).
-- The IRQ handler (registered via `idt::register_irq`; lines can be shared) only acks CSR0 and
-  sets `pcnet::PENDING`; descriptor work happens in `Nic::receive/transmit` from normal
+- `nic.rs` is the common layer: `Hw` trait per driver (two-phase tx_buf/tx_send, rx_peek/
+  rx_release), `Nic` adds name/MAC/stats. NICs are `eth0..` in PCI order in `nic::NICS` (a
+  Mutex: take it in normal context only). `nic::alloc_dma` = contiguous uncached DMA pages.
+- dp83815 (board): follows FreeBSD sis(4). 3-word descriptors 16 bytes apart, circular via link
+  words. TX OWN=1 → chip; **RX OWN=0 → chip**, chip sets OWN when filled; RX length includes
+  CRC. CR TXE/RXE restarts an idle ring (rx_release always writes RXE). MAC from EEPROM (words
+  6–9, shifted + bit-reversed), falling back to the RFCR perfect-match registers. Link/duplex
+  from the PHY's MII registers at 0x80+4*n, rechecked once a second from `Hw::service`. Rev
+  ≤15D errata fixups are implemented but untested (board is 16A). Untestable in QEMU.
+- pcnet (QEMU): DWIO + SWSTYLE 2, 16 RX / 8 TX descriptors, 1536-byte buffers.
+- The IRQ handler (registered via `idt::register_irq`; lines can be shared) only acks the chip and
+  sets `nic::PENDING`; descriptor work happens in `Nic::receive/transmit` from normal
   context. All RAP+RDP/BDP pairs run with interrupts disabled.
 - `crate::idle()` (main.rs) is called from the shell's input wait: feeds the watchdog and
   drains unclaimed RX frames. The timer also wakes the idle loop, so a lost NIC interrupt
   costs at most 10 ms.
-- QEMU emulates the Am79C970A (chip id 0x2621); the board has the Am79C973 (0x2625).
+- QEMU emulates the Am79C970A (chip id 0x2621) via the pcnet driver.
   slirp answers ARP for 10.0.2.2 (gateway) and 10.0.2.3 (DNS): `arping eth0 10.0.2.2 10.0.2.15`.
 - Network stack (src/net/): smoltcp 0.14 (no default features). One `Interface` on the NIC
   chosen by cmdline `netif=` (default eth0), DHCP or `ip=a.b.c.d/nn,gw`. `net::poll()` runs

@@ -1,7 +1,7 @@
 # elanOS
 
 A from-scratch Rust kernel for the **Soekris net4501**: AMD Élan SC520 (486-class, 133 MHz),
-32–64 MB RAM, 3× Am79C973 NICs, serial console, CF storage.
+64 MB RAM, 3× National Semiconductor DP83816A NICs, serial console, CF storage.
 
 ## Build & run in QEMU
 
@@ -61,6 +61,8 @@ the storage commands work there too: `disk`, `part`, `ls`, `cat`, `crc32`, `sect
 
 **Serial console:** a null-modem cable to the DB9, then `picocom -b 19200 /dev/ttyUSB0`
 (exit with Ctrl-A Ctrl-X). Press Ctrl-P during the memory test to enter the comBIOS monitor.
+If you see garbage, comBIOS is set to another speed (this board had 9600 from m0n0wall/FreeBSD):
+connect at that speed, then `set ConSpeed=19200` in the monitor.
 
 **PXE netboot (dev loop):**
 
@@ -76,13 +78,14 @@ network the first boot device. After a rebuild, rerun `mkroot.sh` and power-cycl
 
 ## First hardware test (milestone 4 checklist)
 
-Boot the **release** (board) build over PXE, then run:
+Boot the **release** (board) build over PXE, then run. ✅ = verified on the board (2026-11-22).
+PXE in `proxy` mode works alongside a router that already hands out a PXE option (netboot.xyz).
 
 | Command | Expect |
 |---|---|
 | boot banner | `sc520: product 0x00 ...`, `cpu 133 MHz`, last reset `[power-on]` |
 | `uptime` (twice, ~1 min apart) | advances and matches a wall clock. If it's stuck, the PIT→IRQ0 routing is the problem |
-| typing at the prompt | echoes. If not, the UART1→IRQ4 routing is the problem |
+| ✅ typing at the prompt | echoes. If not, the UART1→IRQ4 routing is the problem (board: UART1MAP=0x0c, PIT0MAP=0x01) |
 | `led on` / `led off` / `led heartbeat` | error LED lights, turns off, blinks once a second |
 | `clocks` | ~1189161 Hz (Élan PLL), not 1193182 |
 | `gpio` | pin table; PIO9 = out (LED) |
@@ -90,13 +93,13 @@ Boot the **release** (board) build over PXE, then run:
 | `wdt hang` | board resets after ~4 s; next boot shows last reset `[watchdog]` |
 | `reboot` | board resets; next boot shows a software/programmable reset |
 | `mem` | real memory map from comBIOS + pxelinux; 32 or 64 MB |
-| `pci` | SC520 host bridge `1022:3000` + three `1022:2000` PCnet NICs (plus whatever is in the PCI slot) |
-| `nic` | eth0–eth2 as **Am79C973 PCnet-FAST III** (id `0x2625`), MACs matching the case label |
+| ✅ `pci` | SC520 host bridge `1022:3000` + three `100b:0020` DP8381x NICs at 00:12–00:14, irq 10/11/5 |
+| ✅ `nic` | eth0–eth2 as **DP83816A** (srr `0x0505`), MACs `00:00:24:cb:0b:74`–`76`, link speed/duplex |
 | `arping eth0 <router-ip> <unused-ip-on-your-LAN>` | reply with the router's MAC; repeat on eth1/eth2 with a cable moved over |
-| `ifconfig` (a few seconds after boot) | a DHCP lease from your router |
-| `ping <router-ip>` / `ping <board-ip>` from the PC | replies both ways |
-| browse to `http://<board-ip>/` | status page; the LED links switch the error LED |
-| `disk` | the CF card's model/serial/size, flagged CompactFlash |
+| ✅ `ifconfig` (a few seconds after boot) | a DHCP lease from your router |
+| ✅ `ping <router-ip>` / `ping <board-ip>` from the PC | replies both ways (board → router verified) |
+| ✅ browse to `http://<board-ip>/` | status page; the LED links switch the error LED |
+| ✅ `disk` | the CF card's model/serial/size, flagged CompactFlash |
 | `part`, `ls`, `cat /ELANOS.CFG` | after booting from a card written with `mkimage.sh` |
 | `crc32 /elanos.elf` | matches `zlib.crc32` of the stripped kernel on the PC |
 
@@ -122,6 +125,6 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
 3. ✅ Memory map, frame allocator, paging, heap (`alloc`)
 4. 🔧 SC520 MMCR: error LED, watchdog, GPIO, GP timer 2, reset (written; needs hardware testing)
 5. ✅ Serial shell: line editor, history, completion, peek/poke/in/out
-6. ✅ PCI + Am79C973 (pcnet) driver: `pci`, `nic`, `arping`
+6. ✅ PCI + NIC drivers: DP83815/16 (board, verified) and PCnet (QEMU): `pci`, `nic`, `arping`
 7. ✅ Networking via smoltcp: DHCP/static, ping both ways, HTTP status page with LED control
 8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ELANOS.CFG, bootable CF image

@@ -14,11 +14,11 @@ mod device;
 mod http;
 
 use crate::arch::{self, pit};
-use crate::drivers::{pcnet, uart};
+use crate::drivers::{nic, uart};
 use crate::{print, println};
 use alloc::vec;
 use alloc::vec::Vec;
-use device::PcnetPhy;
+use device::NicPhy;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::socket::{dhcpv4, icmp};
@@ -65,8 +65,8 @@ pub fn parse_cidr(s: &str) -> Option<Ipv4Cidr> {
 impl Net {
     /// Run the interface against the NIC once (ingress + egress + timers).
     fn poll_iface(&mut self) {
-        let mut nics = pcnet::NICS.lock();
-        let mut phy = PcnetPhy { nic: &mut nics[self.nic] };
+        let mut nics = nic::NICS.lock();
+        let mut phy = NicPhy { nic: &mut nics[self.nic] };
         self.iface.poll(now(), &mut phy, &mut self.sockets);
     }
 
@@ -167,7 +167,7 @@ pub fn init() -> bool {
     let netif = netif_setting.as_deref().unwrap_or("eth0");
     let ip_arg = ip_setting.as_deref().unwrap_or("dhcp");
 
-    let mut nics = pcnet::NICS.lock();
+    let mut nics = nic::NICS.lock();
     let Some(index) = nics.iter().position(|n| n.name == netif) else {
         println!("net: no interface {} (netif= setting)", netif);
         return false;
@@ -182,7 +182,7 @@ pub fn init() -> bool {
         seed = seed.rotate_left(8) ^ b as u64;
     }
     config.random_seed = seed;
-    let iface = Interface::new(config, &mut PcnetPhy { nic: &mut nics[index] }, now());
+    let iface = Interface::new(config, &mut NicPhy { nic: &mut nics[index] }, now());
     drop(nics);
 
     let mut sockets = SocketSet::new(Vec::new());

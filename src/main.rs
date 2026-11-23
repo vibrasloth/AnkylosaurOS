@@ -98,19 +98,21 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
 
     let pci = drivers::pci::init();
     println!("pci: {} device(s)", pci.len());
-    let nics = drivers::pcnet::init();
-    for nic in drivers::pcnet::NICS.lock().iter() {
+    let nics = drivers::nic::init();
+    for nic in drivers::nic::NICS.lock().iter_mut() {
+        let state = nic.describe();
         println!(
-            "{}: {} at io {:#06x} irq {}, mac {}",
+            "{}: {} at io {:#06x} irq {}, mac {}, {}",
             nic.name,
-            drivers::pcnet::chip_name(nic.chip_id),
+            nic.chip,
             nic.io,
             nic.irq,
-            drivers::pcnet::format_mac(&nic.mac)
+            drivers::nic::format_mac(&nic.mac),
+            state
         );
     }
     if nics == 0 {
-        println!("net: no PCnet controllers found");
+        println!("net: no supported network controllers found");
     } else {
         net::init();
     }
@@ -124,7 +126,7 @@ pub fn idle() {
     drivers::sc520::watchdog_feed();
     let owned = net::owned_nic();
     net::poll();
-    drivers::pcnet::idle_poll(owned);
+    drivers::nic::idle_poll(owned);
 }
 
 #[panic_handler]

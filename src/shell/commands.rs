@@ -2,7 +2,7 @@
 
 use super::{Args, COMMANDS_HELP_WIDTH, Command, Group, parse_ip, parse_num};
 use crate::arch::{self, pit, port};
-use crate::drivers::{ata, pci, pcnet, sc520};
+use crate::drivers::{ata, nic as netdev, pci, sc520};
 use crate::mm::{self, frame, heap, paging};
 use crate::{multiboot, print, println};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
@@ -357,24 +357,24 @@ fn pci_list() {
 
 fn nic(args: &mut Args) {
     let want = args.next();
-    let nics = pcnet::NICS.lock();
+    let mut nics = netdev::NICS.lock();
     if nics.is_empty() {
         return println!("no network interfaces");
     }
-    for (i, n) in nics.iter().enumerate().filter(|(_, n)| want.is_none_or(|w| w == n.name)) {
+    for (i, n) in nics.iter_mut().enumerate().filter(|(_, n)| want.is_none_or(|w| w == n.name)) {
         let s = n.stats(i);
         println!(
-            "{}: {} (id {:#06x}), pci {:02x}:{:02x}.{}, io {:#06x}, irq {}",
+            "{}: {}, pci {:02x}:{:02x}.{}, io {:#06x}, irq {}",
             n.name,
-            pcnet::chip_name(n.chip_id),
-            n.chip_id,
+            n.chip,
             n.pci.bus,
             n.pci.dev,
             n.pci.func,
             n.io,
             n.irq
         );
-        println!("  mac {}  csr0 {:#06x}  interrupts {}", pcnet::format_mac(&n.mac), n.csr0(), s.interrupts);
+        let state = n.describe();
+        println!("  mac {}  {}  interrupts {}", netdev::format_mac(&n.mac), state, s.interrupts);
         println!("  rx {} packets / {} bytes, {} errors, {} missed", s.rx_packets, s.rx_bytes, s.rx_errors, s.rx_missed);
         println!("  tx {} packets / {} bytes, {} errors, {} ring full", s.tx_packets, s.tx_bytes, s.tx_errors, s.tx_ring_full);
     }
@@ -430,7 +430,7 @@ fn arping(args: &mut Args) {
         return println!("usage: arping <ethN> <ip> [src-ip]");
     };
     let src = args.next().and_then(parse_ip).unwrap_or([0; 4]);
-    let mut nics = pcnet::NICS.lock();
+    let mut nics = netdev::NICS.lock();
     let Some(nic) = nics.iter_mut().find(|n| n.name == ifname) else {
         return println!("no interface {}", ifname);
     };
@@ -465,7 +465,7 @@ fn arping(args: &mut Args) {
         match reply {
             Some(Some(mac)) => {
                 let ms = pit::ticks().wrapping_sub(start) * 1000 / pit::TICK_HZ;
-                return println!("reply: {}.{}.{}.{} is-at {}  ({} ms)", target[0], target[1], target[2], target[3], pcnet::format_mac(&mac), ms);
+                return println!("reply: {}.{}.{}.{} is-at {}  ({} ms)", target[0], target[1], target[2], target[3], netdev::format_mac(&mac), ms);
             }
             Some(None) => {}                          // some other frame; keep waiting
             None => arch::enable_interrupts_and_halt(), // nothing yet: sleep until an IRQ/tick

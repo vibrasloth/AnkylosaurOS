@@ -1,14 +1,14 @@
-//! smoltcp `Device` on top of a PCnet NIC.
+//! smoltcp `Device` on top of a NIC (`drivers::nic`).
 //!
 //! TX is zero-copy (smoltcp writes straight into the NIC's DMA buffer). RX copies the frame
 //! out so the descriptor can go straight back to the NIC.
 
-use crate::drivers::pcnet::{MTU, Nic};
+use crate::drivers::nic::{MTU, Nic};
 use alloc::vec::Vec;
 use smoltcp::phy::{self, DeviceCapabilities, Medium};
 use smoltcp::time::Instant;
 
-pub struct PcnetPhy<'a> {
+pub struct NicPhy<'a> {
     pub nic: &'a mut Nic,
 }
 
@@ -16,7 +16,7 @@ pub struct RxToken(Vec<u8>);
 
 pub struct TxToken<'a>(&'a mut Nic);
 
-impl phy::Device for PcnetPhy<'_> {
+impl phy::Device for NicPhy<'_> {
     type RxToken<'a>
         = RxToken
     where
