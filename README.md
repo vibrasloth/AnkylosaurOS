@@ -88,8 +88,8 @@ PXE in `proxy` mode works alongside a router that already hands out a PXE option
 | ✅ typing at the prompt | echoes. If not, the UART1→IRQ4 routing is the problem (board: UART1MAP=0x0c, PIT0MAP=0x01) |
 | ✅ `led on` / `led off` / `led heartbeat` | error LED lights, turns off, blinks once a second |
 | ✅ `clocks` | ~1189161 Hz (Élan PLL), not 1193182 (board measured 1189104 Hz, 48 ppm) |
-| `gpio` | pin table; PIO9 = out (LED) |
-| `wdt on 4`, wait 10 s | nothing happens (the idle loop feeds it) |
+| ✅ `gpio` | pin table; PIO9 = out (LED). Board: free pins 5, 6 read low, 7, 8, 11, 12, 21, 22 high; comBIOS drives PIO19 (low) and PIO20 (high) as outputs |
+| ✅ `wdt on 4`, wait 10 s | nothing happens (the idle loop feeds it) |
 | ✅ `wdt hang` | board resets after ~4 s; next boot shows last reset `[watchdog]` |
 | ✅ `reboot` | board resets. RESSTA reads 0 afterwards (SYS_RST clears it, like power-on), so the banner says `[none recorded]` |
 | ✅ `mem` | real memory map from comBIOS + pxelinux; this board has 64 MB |
@@ -100,8 +100,8 @@ PXE in `proxy` mode works alongside a router that already hands out a PXE option
 | ✅ `ping <router-ip>` / `ping <board-ip>` from the PC | replies both ways (board → router verified) |
 | ✅ browse to `http://<board-ip>/` | status page; the LED links switch the error LED |
 | ✅ `disk` | the CF card's model/serial/size, flagged CompactFlash |
-| `part`, `ls`, `cat /ELANOS.CFG` | after booting from a card written with `mkimage.sh` |
-| `crc32 /elanos.elf` | matches `zlib.crc32` of the stripped kernel on the PC |
+| ✅ `part`, `ls`, `cat /ELANOS.CFG` | after booting from a card written with `mkimage.sh` (boots standalone: comBIOS → SYSLINUX → elanOS) |
+| ✅ `crc32 /elanos.elf` | matches `zlib.crc32` of the stripped kernel on the PC (board: 271220 bytes in 150 ms, ~1.8 MB/s) |
 
 ## Reproducible builds
 
@@ -123,8 +123,8 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
 1. ✅ Multiboot entry, 16550 serial console, `println!`
 2. ✅ GDT / IDT / exceptions, PIC, PIT timer, interrupt-driven serial
 3. ✅ Memory map, frame allocator, paging, heap (`alloc`)
-4. 🔧 SC520 MMCR: error LED, watchdog, GPIO, GP timer 2, reset (written; needs hardware testing)
+4. ✅ SC520 MMCR: error LED, watchdog, GPIO, GP timer 2, reset (verified on the board)
 5. ✅ Serial shell: line editor, history, completion, peek/poke/in/out
 6. ✅ PCI + NIC drivers: DP83815/16 (board, verified) and PCnet (QEMU): `pci`, `nic`, `arping`
 7. ✅ Networking via smoltcp: DHCP/static, ping both ways, HTTP status page with LED control
-8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ELANOS.CFG, bootable CF image
+8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ELANOS.CFG, bootable CF image (verified on the board)

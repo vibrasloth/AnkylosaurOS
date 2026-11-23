@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Build a bootable CompactFlash image for the net4501:
-#   MBR (syslinux mbr.bin) + one bootable FAT16 partition at sector 2048 containing
-#   SYSLINUX (ldlinux.sys/.c32), mboot.c32, the kernel, syslinux.cfg and ELANOS.CFG.
+#   MBR (syslinux mbr.bin) + one bootable FAT16 partition containing SYSLINUX
+#   (ldlinux.sys/.c32), mboot.c32, the kernel, syslinux.cfg and ELANOS.CFG.
+#
+# Old-style DOS layout on purpose: 255 heads x 63 sectors, partition from sector 63 to the
+# end of the last whole cylinder, the layout old BIOSes expect when they guess the geometry
+# from the partition table. (A 1 MiB-aligned layout also booted on the board; this is just
+# the safer choice. Resets during POST seen while testing came from power-cycling, not this.)
 #
 # usage: tools/mkimage.sh [kernel-elf] [size-MiB]      (defaults: release build, 64 MiB)
 # output: target/disk.img
@@ -17,16 +22,20 @@ KERNEL="${1:-target/i486-none/release/elanos}"
 SIZE_MB="${2:-64}"
 IMG=target/disk.img
 SYSLINUX="${SYSLINUX:-/usr/lib/syslinux/bios}"
-START=2048                       # partition start (sectors); 1 MiB aligned
+HEADS=255 SPT=63
+CYL_SECTORS=$((HEADS * SPT))     # 16065 sectors per cylinder
+CYLINDERS=$((SIZE_MB * 2048 / CYL_SECTORS))
+TOTAL=$((CYLINDERS * CYL_SECTORS))
+START=$SPT                       # partition start: head 1 of cylinder 0
 OFFSET=$((START * 512))
-PART_SECTORS=$((SIZE_MB * 2048 - START))
+PART_SECTORS=$((TOTAL - START))
 
 [[ -f "$KERNEL" ]] || { echo "kernel not found: $KERNEL (run cargo build --release)" >&2; exit 1; }
 
 rm -f "$IMG"
-truncate -s "${SIZE_MB}M" "$IMG"
+truncate -s $((TOTAL * 512)) "$IMG"
 echo "start=$START, size=$PART_SECTORS, type=6, bootable" | sfdisk -q "$IMG"
-mkfs.fat -F 16 -n ELANOS -h "$START" --offset "$START" "$IMG" $((PART_SECTORS / 2)) >/dev/null
+mkfs.fat -F 16 -n ELANOS -g "$HEADS/$SPT" -h "$START" --offset "$START" "$IMG" $((PART_SECTORS / 2)) >/dev/null
 
 FS="$IMG@@$OFFSET"
 STRIPPED=$(mktemp)
@@ -44,5 +53,15 @@ mcopy -i "$FS" README.md "::/docs/elanOS README.md"
 syslinux --offset "$OFFSET" --install "$IMG"
 dd if="$SYSLINUX/mbr.bin" of="$IMG" bs=440 count=1 conv=notrunc status=none
 
-echo "$IMG (${SIZE_MB} MiB):"
+# The partition's CHS fields must match that geometry (start 0/1/1, end on a cylinder edge).
+python3 - "$IMG" "$CYLINDERS" <<'PY'
+import sys
+e = open(sys.argv[1], 'rb').read(512)[446:462]
+chs = lambda b: (((b[1] & 0xC0) << 2) | b[2], b[0], b[1] & 63)
+want = ((0, 1, 1), (int(sys.argv[2]) - 1, 254, 63))
+got = (chs(e[1:4]), chs(e[5:8]))
+sys.exit(0 if got == want else f"partition CHS {got}, expected {want}")
+PY
+
+echo "$IMG ($((TOTAL / 2048)) MiB, $CYLINDERS cylinders of $HEADS/$SPT):"
 mdir -i "$FS" -/ ::/ | grep -vE '^\s*$|Directory for|files|bytes free' | sed 's/^/  /'

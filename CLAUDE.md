@@ -121,7 +121,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   per cluster doubled capacity and ran the 4 MiB heap out of memory (kernel panic).
 - `config::get(key)`: kernel cmdline first, then /ELANOS.CFG (`key=value`, `#` comments).
   `net::init` uses `netif` and `ip`.
-- `tools/mkimage.sh` → `target/disk.img` (MBR at sector 0, FAT16 at 2048, SYSLINUX); 
+- `tools/mkimage.sh` → `target/disk.img` (MBR, FAT16 from sector 63 to a cylinder boundary at
+  255/63, SYSLINUX); verified booting standalone on the board from the CF card.
   `tools/qemu-disk.sh` boots it via the BIOS. `cargo qemu` attaches it as hda (`DISK=`).
 - Verify file reads with the `crc32` command against `python3 -c 'zlib.crc32(...)'`; test
   FAT12/32 with `mkfs.fat -F 12|32` superfloppy images and `DISK=... tools/qemu-run.sh`.
