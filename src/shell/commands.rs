@@ -57,7 +57,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("in", "<port> [1|2|4]", Debug, "read an I/O port", port_in),
     cmd!("out", "<port> <value> [1|2|4]", Debug, "write an I/O port", port_out),
     cmd!("crash", "<kind>", Debug, "fault on purpose: int3 ud gp div0 null wp overflow triple", crash),
-    cmd!("stress", "cpu <secs> | net <url> [n] | mem [passes]", Debug, "load / RAM tests (stress alone: usage)", stress),
+    cmd!("stress", "cpu <secs> | net <url> [n] | mem [passes] [down]", Debug, "load / RAM tests (stress alone: usage)", stress),
 ];
 
 // ---- system ------------------------------------------------------------------------------
@@ -845,15 +845,25 @@ fn stress(args: &mut Args) {
             }
             println!("done, still alive");
         }
-        Some("mem") => stress_mem(args.next().and_then(parse_num).unwrap_or(1)),
-        _ => println!("usage: stress cpu <secs> | stress net <url> [count] | stress mem [passes]"),
+        Some("mem") => {
+            let mut passes = 1;
+            let mut down = false;
+            for a in args {
+                match a {
+                    "down" => down = true,
+                    n => passes = parse_num(n).unwrap_or(1),
+                }
+            }
+            stress_mem(passes, down)
+        }
+        _ => println!("usage: stress cpu <secs> | stress net <url> [count] | stress mem [passes] [down]"),
     }
 }
 
 /// Memory test over (almost) all free RAM: takes every free frame but a small reserve, writes
 /// a pattern to all of them, then reads it back. Patterns: each word's own address (catches
 /// address lines that alias), its complement, and alternating bits. Reports bad addresses.
-fn stress_mem(passes: u32) {
+fn stress_mem(passes: u32, down: bool) {
     const RESERVE: usize = 256; // 1 MiB of frames left for everything else
     const PATTERNS: [&str; 4] = ["address", "~address", "0x55555555", "0xaaaaaaaa"];
     fn value(pattern: usize, addr: u32) -> u32 {
@@ -879,22 +889,29 @@ fn stress_mem(passes: u32) {
     }
     frames.sort_unstable();
     let (lo, hi) = (frames.first().copied().unwrap_or(0), frames.last().map_or(0, |f| f + mm::PAGE_SIZE));
+    if down {
+        frames.reverse(); // sweep from the top of memory down
+    }
     println!(
-        "testing {} KiB in {} frames, {:#010x}..{:#010x} (RAM ends at {:#010x}); Ctrl-C stops",
+        "testing {} KiB in {} frames, {:#010x}..{:#010x} {} (RAM ends at {:#010x}); Ctrl-C stops",
         frames.len() * 4,
         frames.len(),
         lo,
         hi,
+        if down { "downwards" } else { "upwards" },
         frame::ram_end()
     );
 
     let words = mm::PAGE_SIZE as usize / 4;
     let mut errors = 0u32;
+    let sweep_start = pit::uptime_ms();
     'outer: for pass in 1..=passes {
         for (pi, name) in PATTERNS.iter().enumerate() {
             let start = pit::uptime_ms();
             print!("  pass {}/{} {:<10} write", pass, passes, name);
+            let detail = ((pass.min(15) as u8) << 4) | pi as u8;
             for (n, &f) in frames.iter().enumerate() {
+                crate::breadcrumb::set(crate::breadcrumb::Tag::StressMemWrite, detail, f, pit::uptime_ms() - sweep_start);
                 let p = f as *mut u32;
                 for w in 0..words {
                     unsafe { p.add(w).write_volatile(value(pi, f + 4 * w as u32)) };
@@ -903,12 +920,14 @@ fn stress_mem(passes: u32) {
                     sc520::watchdog_feed();
                     if crate::drivers::uart::try_read() == Some(0x03) {
                         println!(" ^C");
+                        crate::breadcrumb::clear();
                         break 'outer;
                     }
                 }
             }
             print!(", verify");
             for (n, &f) in frames.iter().enumerate() {
+                crate::breadcrumb::set(crate::breadcrumb::Tag::StressMemVerify, detail, f, pit::uptime_ms() - sweep_start);
                 let p = f as *const u32;
                 for w in 0..words {
                     let addr = f + 4 * w as u32;
@@ -929,6 +948,7 @@ fn stress_mem(passes: u32) {
             println!(" ({}.{} s)", ms / 1000, ms % 1000 / 100);
         }
     }
+    crate::breadcrumb::clear();
     for &f in &frames {
         frame::free(f);
     }

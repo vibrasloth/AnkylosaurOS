@@ -177,6 +177,7 @@ pub fn run(url_arg: Option<&str>, assume_yes: bool) {
         },
         |data| {
             img.push(data)?;
+            crate::breadcrumb::set(crate::breadcrumb::Tag::InstallDownload, 0, *img.pages.last().unwrap_or(&0), pit::uptime_ms() - start);
             if img.len as u64 >= next_report {
                 match announced.get() {
                     Some(total) => print!("\r  {} / {}", mib(img.len as u64), mib(total)),
@@ -187,6 +188,7 @@ pub fn run(url_arg: Option<&str>, assume_yes: bool) {
             Ok(())
         },
     );
+    crate::breadcrumb::clear();
     let ms = (pit::uptime_ms() - start).max(1);
     println!();
     if let Err(e) = result {

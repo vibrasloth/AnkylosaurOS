@@ -5,6 +5,7 @@ extern crate alloc;
 
 mod arch;
 mod boot;
+mod breadcrumb;
 mod config;
 mod crc;
 mod drivers;
@@ -61,6 +62,9 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
             println!();
         }
         None => println!("sc520: not present (qemu build), LED/watchdog/GPIO disabled"),
+    }
+    if let Some(crumb) = breadcrumb::take() {
+        println!("breadcrumb: the previous run was reset during: {}", crumb);
     }
 
     drivers::uart::enable_rx_interrupts();

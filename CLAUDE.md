@@ -78,6 +78,13 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   errors) all passed; install downloads still reset ~3 in 7. Only install combines NIC DMA
   with heavy CPU writes to RAM (peak power draw): suspect the power supply. Install is safe
   regardless (nothing is written before the image is fully downloaded and checked).
+  Later: `stress mem 1` alone (no network) also reset, so it's heavy RAM writes, not the NIC.
+  Breadcrumbs (src/breadcrumb.rs, CMOS 0x7A-0x7F, printed at boot) caught two: both pass 1,
+  first pattern, *writing*, at 0x0098f000 and 0x00a19000 (~4-5 MiB / ~150 ms into the sweep,
+  one right after a power-on). Not a fixed address; looks like the idle -> full-bandwidth
+  load step. `stress mem 1 down` (top-down sweep, breadcrumb has ms since start) added to
+  tell time from place; several power-on/reboot tries didn't reproduce it yet (rare now).
+  Still unknown: the power adapter's rating. Next: more `down` runs, or try another PSU.
 - GP timer 2 free-runs at 33.333 MHz/4 = 8.33 MHz (16-bit, wraps every 7.9 ms).
 - PIT clock on the Élan = 1189161 Hz (32768*45*25/31), not 1193182.
 - Running the *board* build in QEMU is a useful smoke test (no faults), but the MMCR reads
