@@ -112,7 +112,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 
 ## Storage (src/drivers/ata.rs, src/fs/, src/config.rs)
 - ATA PIO, legacy primary channel 0x1F0/0x3F6 (the net4501 CF socket in true-IDE mode is
-  there; no PCI IDE). Polled with nIEN set, LBA28, ≤255 sectors per command. Timeouts use
+  there; no PCI IDE). Polled with nIEN set, LBA28, ≤255 sectors per command. Read + write
+  (write/flush only used by `install`; the FAT driver stays read-only). Timeouts use
   the PIT, so it needs interrupts on.
 - `fs::mount()` mounts the first FAT partition (MBR types 01/04/06/0B/0C/0E) or a
   partitionless volume. Sector 0 with a jump + 512-byte BPB = superfloppy, not an MBR (both
@@ -124,6 +125,15 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - `tools/mkimage.sh` → `target/disk.img` (MBR, FAT16 from sector 63 to a cylinder boundary at
   255/63, SYSLINUX); verified booting standalone on the board from the CF card.
   `tools/qemu-disk.sh` boots it via the BIOS. `cargo qemu` attaches it as hda (`DISK=`).
+- `install [url] [-y]` (src/install.rs): HTTP GET (src/net/fetch.rs, IPv4 only, HTTP/1.0,
+  holds the NET lock and polls like `ping`) into free frames (`RamImage`, not the heap; keeps
+  2 MiB of frames free), checks MBR + active FAT partition + FAT boot sector, asks y/N, writes
+  only differing 32 KiB chunks (`ata::Drive::write`, `flush`), verifies by reading back, then
+  remounts `fs`. Feeds the watchdog in every loop. Image size default is 16 MiB (2 cylinders)
+  so it fits in RAM. Host side: `tools/serve-image.sh`. Config key `install_url`. Verified on
+  the board: HTTP download ~4.9 MB/s; card reads ~1.8 MB/s dominate (compare + verify).
+- ATA writes: `rep outsw` needs esi, which LLVM reserves on x86-32: xchg it in and out.
+- `crate::crc` = table-driven CRC-32 (incremental `Crc32`), shared by `crc32` and `install`.
 - Verify file reads with the `crc32` command against `python3 -c 'zlib.crc32(...)'`; test
   FAT12/32 with `mkfs.fat -F 12|32` superfloppy images and `DISK=... tools/qemu-run.sh`.
 

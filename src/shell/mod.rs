@@ -40,7 +40,7 @@ impl Group {
             Group::Memory => "memory",
             Group::Hardware => "SC520 hardware (board build)",
             Group::Network => "network",
-            Group::Storage => "storage (CF card, read-only)",
+            Group::Storage => "storage (CF card)",
             Group::Debug => "debugging (careful!)",
         }
     }

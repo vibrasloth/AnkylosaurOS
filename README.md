@@ -57,6 +57,24 @@ The card then holds `ELANOS.CFG` (`netif=`, `ip=`), which you can edit from any 
 `cargo qemu` attaches `target/disk.img` (or `DISK=...`) as the IDE master automatically, so
 the storage commands work there too: `disk`, `part`, `ls`, `cat`, `crc32`, `sector`, `config`.
 
+### Updating the card over the network (`install`)
+
+Once the card boots elanOS, it never has to leave the board again:
+
+```sh
+cargo build --release && tools/mkimage.sh     # new target/disk.img (16 MiB)
+tools/serve-image.sh                          # serves it on :8000, prints the install command
+```
+
+On the board: `install http://<pc-ip>:8000/disk.img`, answer `y`, then `reboot`. It downloads
+the whole image into RAM first and checks it (size, MBR, FAT partition), shows its CRC-32,
+then writes only the 32 KiB chunks that differ from what's on the card, flushes, reads
+everything back to verify, and remounts. A kernel-only change writes well under 1 MiB.
+`install -y` skips the question; `install_url=` in `ELANOS.CFG` lets you type just `install`.
+
+Rerunning `tools/mkimage.sh` while `serve-image.sh` runs is fine (it serves a symlink). If a
+card ever ends up unbootable, netboot (`boot f0` in comBIOS) and install again.
+
 ## Running on the board
 
 **Serial console:** a null-modem cable to the DB9, then `picocom -b 19200 /dev/ttyUSB0`
@@ -128,3 +146,4 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
 6. ✅ PCI + NIC drivers: DP83815/16 (board, verified) and PCnet (QEMU): `pci`, `nic`, `arping`
 7. ✅ Networking via smoltcp: DHCP/static, ping both ways, HTTP status page with LED control
 8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ELANOS.CFG, bootable CF image (verified on the board)
+9. ✅ `install`: update the CF card over the network (HTTP download, ATA writes, verify), verified on the board: 15.6 MiB in 3.2 s (~4.9 MB/s), compare + write + verify in 18 s

@@ -3,6 +3,8 @@
 //! On the net4501 the CompactFlash socket is wired in true-IDE mode at these ports (there's no
 //! PCI IDE controller); in QEMU it's the PIIX3's primary channel. Polled, interrupts disabled
 //! (nIEN), LBA28, 16-bit PIO: simple and independent of IRQ14 routing.
+//!
+//! Writes (`write`, `flush`) are used only by `install`; the file system stays read-only.
 
 use crate::arch::{self, pit, port};
 use alloc::string::String;
@@ -33,6 +35,10 @@ const CTL_SRST: u8 = 0x04; // software reset
 
 const CMD_IDENTIFY: u8 = 0xEC;
 const CMD_READ_SECTORS: u8 = 0x20;
+const CMD_WRITE_SECTORS: u8 = 0x30;
+const CMD_FLUSH_CACHE: u8 = 0xE7;
+
+const ERR_ABRT: u8 = 0x04; // command aborted (e.g. not supported)
 
 pub const SECTOR: usize = 512;
 
@@ -114,6 +120,21 @@ fn read_words(buf: &mut [u16]) {
             inout("edi") buf.as_mut_ptr() => _,
             inout("ecx") buf.len() => _,
             options(nostack, preserves_flags)
+        );
+    }
+}
+
+fn write_words(buf: &[u16]) {
+    unsafe {
+        // rep outsw reads from esi, which LLVM reserves on x86-32: swap it in and back out.
+        asm!(
+            "xchg {src}, esi",
+            "rep outsw",
+            "xchg {src}, esi",
+            src = inout(reg) buf.as_ptr() => _,
+            in("dx") BASE + DATA,
+            inout("ecx") buf.len() => _,
+            options(nostack, preserves_flags, readonly)
         );
     }
 }
@@ -227,6 +248,72 @@ impl Drive {
             // tolerates misalignment anyway).
             let words = unsafe { core::slice::from_raw_parts_mut(sector.as_mut_ptr() as *mut u16, 256) };
             read_words(words);
+        }
+        Ok(())
+    }
+
+    /// Select this drive and wait for it to be ready for a command.
+    fn select(&self, lba_high: u8) -> Result<(), AtaError> {
+        arch::without_interrupts(|| unsafe {
+            port::outb(BASE + DRIVE, 0xE0 | (self.slave as u8) << 4 | (lba_high & 0x0F));
+        });
+        delay_400ns();
+        wait_ready(1000).map(|_| ())
+    }
+
+    /// Write `buf.len() / 512` sectors starting at `lba`.
+    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), AtaError> {
+        let count = buf.len() / SECTOR;
+        if lba as u64 + count as u64 > self.sectors as u64 || lba > 0x0FFF_FFFF {
+            return Err(AtaError::OutOfRange);
+        }
+        let mut done = 0;
+        while done < count {
+            let n = (count - done).min(255);
+            self.write_chunk(lba + done as u32, n as u8, &buf[done * SECTOR..(done + n) * SECTOR])?;
+            done += n;
+        }
+        Ok(())
+    }
+
+    fn write_chunk(&self, lba: u32, count: u8, buf: &[u8]) -> Result<(), AtaError> {
+        self.select((lba >> 24) as u8)?;
+        unsafe {
+            port::outb(BASE + COUNT, count);
+            port::outb(BASE + LBA0, lba as u8);
+            port::outb(BASE + LBA1, (lba >> 8) as u8);
+            port::outb(BASE + LBA2, (lba >> 16) as u8);
+            port::outb(BASE + COMMAND, CMD_WRITE_SECTORS);
+        }
+        for i in 0..count as usize {
+            delay_400ns();
+            wait_drq(2000)?;
+            let sector = &buf[i * SECTOR..(i + 1) * SECTOR];
+            // SAFETY: 512 bytes = 256 u16 (x86 tolerates misalignment).
+            let words = unsafe { core::slice::from_raw_parts(sector.as_ptr() as *const u16, 256) };
+            write_words(words);
+        }
+        // After the last sector the drive goes busy while it commits the data.
+        delay_400ns();
+        let s = wait_ready(5000)?;
+        if s & (ST_ERR | ST_DF) != 0 {
+            return Err(AtaError::Device(s, unsafe { port::inb(BASE + ERROR) }));
+        }
+        Ok(())
+    }
+
+    /// Flush the drive's write cache. Drives without the command (it's optional for CF) abort
+    /// it, which counts as success: they don't cache writes.
+    pub fn flush(&self) -> Result<(), AtaError> {
+        self.select(0)?;
+        unsafe { port::outb(BASE + COMMAND, CMD_FLUSH_CACHE) };
+        delay_400ns();
+        let s = wait_ready(30_000)?;
+        if s & (ST_ERR | ST_DF) != 0 {
+            let err = unsafe { port::inb(BASE + ERROR) };
+            if err & ERR_ABRT == 0 {
+                return Err(AtaError::Device(s, err));
+            }
         }
         Ok(())
     }

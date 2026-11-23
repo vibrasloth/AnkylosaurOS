@@ -50,6 +50,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("cat", "<path>", Storage, "print a text file", cat),
     cmd!("crc32", "<path>", Storage, "size and CRC-32 of a file (compare with zlib.crc32)", crc32),
     cmd!("sector", "<lba> [count]", Storage, "hexdump raw sectors of hda", sector),
+    cmd!("install", "[url] [-y]", Storage, "download a disk image and write it to the CF card", install),
     cmd!("config", "", System, "settings from the kernel cmdline and ELANOS.CFG", |_| config()),
     cmd!("peek", "<addr> [len]", Debug, "hexdump memory (mapped pages only)", peek),
     cmd!("poke", "<addr> <value> [1|2|4]", Debug, "write memory (writable pages only)", poke),
@@ -580,17 +581,6 @@ fn cat(args: &mut Args) {
 }
 
 /// CRC-32 (IEEE, as zlib/PNG/Ethernet), bitwise: small and plenty fast for files this size.
-fn crc32_of(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
-        }
-    }
-    !crc
-}
-
 fn crc32(args: &mut Args) {
     let path = path_arg(args);
     let start = pit::uptime_ms();
@@ -598,7 +588,7 @@ fn crc32(args: &mut Args) {
         Err(e) => println!("crc32 {}: {}", path, e),
         Ok(data) => {
             let ms = pit::uptime_ms() - start;
-            println!("{:08x}  {} bytes  {}  (read in {} ms)", crc32_of(&data), data.len(), path, ms);
+            println!("{:08x}  {} bytes  {}  (read in {} ms)", crate::crc::crc32(&data), data.len(), path, ms);
         }
     }
 }
@@ -778,4 +768,16 @@ fn crash(args: &mut Args) {
         }
         _ => println!("usage: crash int3|ud|gp|div0|null|wp|overflow (all but int3 halt)"),
     }
+}
+
+fn install(args: &mut Args) {
+    let mut url = None;
+    let mut yes = false;
+    for a in args {
+        match a {
+            "-y" => yes = true,
+            _ => url = Some(a),
+        }
+    }
+    crate::install::run(url, yes);
 }

@@ -11,6 +11,7 @@
 //! like `ping` poll the stack themselves while they wait.
 
 mod device;
+pub mod fetch;
 mod http;
 
 use crate::arch::{self, pit};

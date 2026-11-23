@@ -8,7 +8,7 @@
 # from the partition table. (A 1 MiB-aligned layout also booted on the board; this is just
 # the safer choice. Resets during POST seen while testing came from power-cycling, not this.)
 #
-# usage: tools/mkimage.sh [kernel-elf] [size-MiB]      (defaults: release build, 64 MiB)
+# usage: tools/mkimage.sh [kernel-elf] [size-MiB]      (defaults: release build, 16 MiB)
 # output: target/disk.img
 #
 # Test in QEMU:   tools/qemu-disk.sh       (boots the image like the board's BIOS would)
@@ -19,7 +19,7 @@ export MTOOLS_SKIP_CHECK=1
 
 cd "$(dirname "$0")/.."
 KERNEL="${1:-target/i486-none/release/elanos}"
-SIZE_MB="${2:-64}"
+SIZE_MB="${2:-16}"
 IMG=target/disk.img
 SYSLINUX="${SYSLINUX:-/usr/lib/syslinux/bios}"
 HEADS=255 SPT=63
