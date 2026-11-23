@@ -74,8 +74,10 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   A triple fault (`crash triple`) is recorded as CPU shutdown (verified), so any reset that
   shows `[none recorded]` without a `reboot` was not a kernel crash or the watchdog.
 - Open issue (2026-11-22): 3 unexplained resets ([none recorded]) during `install` downloads.
-  `stress cpu 300` and `stress net` (20 x 16 MiB, CRCs correct) passed. `install` is the only
-  thing that writes most of RAM (RamImage frames): suspect RAM / memory map, else power.
+  `stress cpu 300`, `stress net` (20 x 16 MiB, CRCs correct) and `stress mem 3` (~55 MiB, no
+  errors) all passed; install downloads still reset ~3 in 7. Only install combines NIC DMA
+  with heavy CPU writes to RAM (peak power draw): suspect the power supply. Install is safe
+  regardless (nothing is written before the image is fully downloaded and checked).
 - GP timer 2 free-runs at 33.333 MHz/4 = 8.33 MHz (16-bit, wraps every 7.9 ms).
 - PIT clock on the Élan = 1189161 Hz (32768*45*25/31), not 1193182.
 - Running the *board* build in QEMU is a useful smoke test (no faults), but the MMCR reads
@@ -161,7 +163,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   check `paging::lookup` first so typos can't fault.
 - `crash int3|ud|gp|div0|null|wp|overflow|triple` doubles as a regression test for fault
   handling after touching arch/ or mm/ (`triple` resets the board on purpose).
-- `stress cpu <secs>` / `stress net <url> [n]`: load tests for chasing resets (watchdog fed).
+- `stress cpu <secs>` / `stress net <url> [n]` / `stress mem [passes]`: load and RAM tests for
+  chasing resets (watchdog fed; `mem` borrows all free frames but 1 MiB and returns them).
 - Testing the editor in QEMU: Ctrl-A is QEMU's monitor escape (also picocom's), so send Home
   (`\033[H`) instead. When rendering captured output, drop ANSI escapes and keep the text after
   the last `\r` on each line.

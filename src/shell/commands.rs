@@ -57,7 +57,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("in", "<port> [1|2|4]", Debug, "read an I/O port", port_in),
     cmd!("out", "<port> <value> [1|2|4]", Debug, "write an I/O port", port_out),
     cmd!("crash", "<kind>", Debug, "fault on purpose: int3 ud gp div0 null wp overflow triple", crash),
-    cmd!("stress", "cpu <secs> | net <url> [count]", Debug, "load test: busy CPU, or repeated downloads", stress),
+    cmd!("stress", "cpu <secs> | net <url> [n] | mem [passes]", Debug, "load / RAM tests (stress alone: usage)", stress),
 ];
 
 // ---- system ------------------------------------------------------------------------------
@@ -845,7 +845,97 @@ fn stress(args: &mut Args) {
             }
             println!("done, still alive");
         }
-        _ => println!("usage: stress cpu <secs> | stress net <url> [count]"),
+        Some("mem") => stress_mem(args.next().and_then(parse_num).unwrap_or(1)),
+        _ => println!("usage: stress cpu <secs> | stress net <url> [count] | stress mem [passes]"),
+    }
+}
+
+/// Memory test over (almost) all free RAM: takes every free frame but a small reserve, writes
+/// a pattern to all of them, then reads it back. Patterns: each word's own address (catches
+/// address lines that alias), its complement, and alternating bits. Reports bad addresses.
+fn stress_mem(passes: u32) {
+    const RESERVE: usize = 256; // 1 MiB of frames left for everything else
+    const PATTERNS: [&str; 4] = ["address", "~address", "0x55555555", "0xaaaaaaaa"];
+    fn value(pattern: usize, addr: u32) -> u32 {
+        match pattern {
+            0 => addr,
+            1 => !addr,
+            2 => 0x5555_5555,
+            _ => 0xAAAA_AAAA,
+        }
+    }
+
+    let free = frame::stats().1;
+    let want = free.saturating_sub(RESERVE);
+    let mut frames: Vec<u32> = Vec::new();
+    if frames.try_reserve_exact(want).is_err() {
+        return println!("stress mem: no heap for the frame list");
+    }
+    while frames.len() < want {
+        match frame::alloc() {
+            Some(f) => frames.push(f),
+            None => break,
+        }
+    }
+    frames.sort_unstable();
+    let (lo, hi) = (frames.first().copied().unwrap_or(0), frames.last().map_or(0, |f| f + mm::PAGE_SIZE));
+    println!(
+        "testing {} KiB in {} frames, {:#010x}..{:#010x} (RAM ends at {:#010x}); Ctrl-C stops",
+        frames.len() * 4,
+        frames.len(),
+        lo,
+        hi,
+        frame::ram_end()
+    );
+
+    let words = mm::PAGE_SIZE as usize / 4;
+    let mut errors = 0u32;
+    'outer: for pass in 1..=passes {
+        for (pi, name) in PATTERNS.iter().enumerate() {
+            let start = pit::uptime_ms();
+            print!("  pass {}/{} {:<10} write", pass, passes, name);
+            for (n, &f) in frames.iter().enumerate() {
+                let p = f as *mut u32;
+                for w in 0..words {
+                    unsafe { p.add(w).write_volatile(value(pi, f + 4 * w as u32)) };
+                }
+                if n % 256 == 0 {
+                    sc520::watchdog_feed();
+                    if crate::drivers::uart::try_read() == Some(0x03) {
+                        println!(" ^C");
+                        break 'outer;
+                    }
+                }
+            }
+            print!(", verify");
+            for (n, &f) in frames.iter().enumerate() {
+                let p = f as *const u32;
+                for w in 0..words {
+                    let addr = f + 4 * w as u32;
+                    let got = unsafe { p.add(w).read_volatile() };
+                    let want = value(pi, addr);
+                    if got != want {
+                        errors += 1;
+                        if errors <= 20 {
+                            print!("\n    BAD {:#010x}: wrote {:08x} read {:08x} (bits {:08x})", addr, want, got, want ^ got);
+                        }
+                    }
+                }
+                if n % 256 == 0 {
+                    sc520::watchdog_feed();
+                }
+            }
+            let ms = pit::uptime_ms() - start;
+            println!(" ({}.{} s)", ms / 1000, ms % 1000 / 100);
+        }
+    }
+    for &f in &frames {
+        frame::free(f);
+    }
+    if errors == 0 {
+        println!("done: no errors, still alive");
+    } else {
+        println!("done: {} bad word(s){}", errors, if errors > 20 { " (first 20 shown)" } else { "" });
     }
 }
 

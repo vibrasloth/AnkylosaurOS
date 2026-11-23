@@ -121,7 +121,6 @@ pub fn alloc_contiguous(count: usize, align: usize) -> Option<u32> {
         .map(|i| i as u32 * PAGE_SIZE)
 }
 
-#[allow(dead_code)]
 pub fn free(phys: u32) {
     arch::without_interrupts(|| FRAMES.lock().set_free((phys / PAGE_SIZE) as usize));
 }
