@@ -15,7 +15,9 @@ mod install;
 mod mm;
 mod multiboot;
 mod net;
+mod sched;
 mod shell;
+mod sync;
 
 use core::panic::PanicInfo;
 
@@ -68,12 +70,18 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
         println!("breadcrumb: the previous run was reset during: {}", crumb);
     }
 
+    sched::init();
     drivers::uart::enable_rx_interrupts();
     arch::enable_interrupts();
     println!(
         "cpu: gdt/idt loaded, pic remapped, pit {} Hz (clock {} Hz), interrupts on",
         arch::pit::TICK_HZ,
         arch::pit::PIT_HZ
+    );
+    println!(
+        "sched: preemptive round robin, {} ms slices, {} KiB thread stacks",
+        1000 / arch::pit::TICK_HZ,
+        sched::STACK_SIZE / 1024
     );
     println!("serial console: COM1 @ {} baud, irq {}", drivers::uart::BAUD, drivers::uart::COM1_IRQ);
 

@@ -60,6 +60,26 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   double-fault TSS; vector 8 is a task gate so stack overflows are reported, not triple faults.
 - Multiboot info is copied into `multiboot::get()` (memory map, cmdline, loader, modules).
 
+## Threads (src/sched.rs, src/sync.rs)
+- Preemptive round robin, single CPU, ring 0, one address space. `isr_common` calls
+  `isr_dispatch(*mut TrapFrame) -> *mut TrapFrame`; returning another thread's saved frame IS
+  the context switch. `sched::schedule` runs after every hardware IRQ (timer = 10 ms slice)
+  and on `int 0x81` (`yield_now`, `wait_interrupt`, `exit`). No FPU state (soft-float).
+- Thread 0 = "main" (boot stack, runs the shell); an idle thread does the only real `sti; hlt`
+  (`arch::halt_until_interrupt`). `WaitIrq` threads all wake on any hardware interrupt.
+- `sched::spawn(name, closure)`: 32 KiB stack at `0xE0000000 + slot * 64 KiB` (64 slots), 32
+  KiB unmapped guard below; stacks are pre-filled so `ps` shows the high-water mark. Finished
+  threads are reaped (stack unmapped, frames freed) from `spawn`/`ps`, never from an IRQ.
+- Stack overflow in a thread = double fault (the #PF can't push either), reported with the slot.
+  Any fatal fault still halts the whole system (no killing just the thread yet).
+- Locks: `SCHED`, heap, frames, paging, console/RX rings are `spin::Mutex` taken with
+  interrupts off, so never held across a preemption. Long-held `NET`, `NICS`, `FS`, `DRIVES`
+  are `sync::Mutex` (spins with `yield_now`): take only with interrupts on, never in an IRQ.
+- Verified on the board: `thread bench` = ~4 us (~530 cycles) per yield + switch; `thread spin
+  30 2` with the watchdog on (shell stays responsive, no reset).
+- `thread spin|bench|overflow` exercise it; `ps` lists threads. Not yet: network thread,
+  per-session shells, sleeping on events/timeouts instead of waking every tick, priorities.
+
 ## SC520 (src/drivers/sc520.rs)
 - Sources: NetBSD `sys/arch/i386/pci/elan520reg.h`, FreeBSD `sys/i386/i386/elan-mmcr.c` +
   `sys/i386/include/elan_mmcr.h` (stable/13). Verify new registers against these; don't guess.
@@ -169,7 +189,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   Add IRQ handlers to the match there and `pic::unmask(irq)` in the driver's init. PIC remapped
   to vectors 0x20–0x2F. Interrupt gates clear IF on entry; no nested interrupts.
 - Data shared with IRQ handlers: a `spin::Mutex` locked only with interrupts disabled
-  (`arch::without_interrupts`); idle with `arch::enable_interrupts_and_halt()` (sti; hlt).
+  (`arch::without_interrupts`). Wait with `arch::enable_interrupts_and_halt()`: blocks only
+  the current thread until the next interrupt (check the condition with interrupts off first).
 - Keep dependencies minimal and `no_std` (currently `spin`; `smoltcp` planned for networking).
 - Shell: add commands to the `COMMANDS` table in `src/shell/commands.rs` (`cmd!` macro: name,
   usage, group, help, `fn(&mut Args)`). `help` and tab completion come from the table. Parse

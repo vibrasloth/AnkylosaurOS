@@ -6,7 +6,7 @@ use crate::drivers::ata::{self, AtaError, SECTOR};
 use alloc::vec;
 use alloc::vec::Vec;
 use fat::Fat;
-use spin::Mutex;
+use crate::sync::Mutex;
 
 #[derive(Debug)]
 pub enum FsError {

@@ -14,6 +14,7 @@ unsafe extern "C" {
     static __kernel_end: u8;
     static __stack_guard: u8;
     static __stack_bottom: u8;
+    static __stack_top: u8;
 }
 
 /// Kernel image symbols from linker.ld / boot.rs.
@@ -31,6 +32,9 @@ pub fn stack_guard() -> u32 {
 }
 pub fn stack_bottom() -> u32 {
     &raw const __stack_bottom as u32
+}
+pub fn stack_top() -> u32 {
+    &raw const __stack_top as u32
 }
 
 pub const fn align_up(x: u32, a: u32) -> u32 {

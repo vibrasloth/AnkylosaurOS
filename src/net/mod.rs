@@ -28,7 +28,7 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{
     EthernetAddress, HardwareAddress, Icmpv4Packet, Icmpv4Repr, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr,
 };
-use spin::Mutex;
+use crate::sync::Mutex;
 
 const PING_IDENT: u16 = 0x4501;
 

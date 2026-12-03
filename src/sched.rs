@@ -1,0 +1,400 @@
+//! Kernel threads and a round-robin, preemptive scheduler (single CPU, ring 0, one address
+//! space).
+//!
+//! Context switch: every interrupt entry saves the full register state as a `TrapFrame` on the
+//! current stack (arch/idt.rs), and `isr_dispatch` returns the frame to resume. Switching
+//! threads = saving the current thread's frame pointer and returning another thread's.
+//! Voluntary switches use a software interrupt (`int YIELD_VECTOR`), so there's one path.
+//!
+//! Scheduling points: every hardware IRQ (timer tick = 10 ms time slice), `yield_now`,
+//! `wait_interrupt` and `exit`. Threads that wait for "something to happen" (what used to be
+//! `sti; hlt`) block until the next hardware interrupt instead of halting the CPU; when no
+//! thread is ready the idle thread halts it.
+//!
+//! Locking rules with preemption:
+//! - Data touched by IRQ handlers or the scheduler: spin locks taken with interrupts disabled
+//!   (no preemption while held). `SCHED` itself is one.
+//! - Long-held locks (network stack, NICs, disk, FS): `sync::Mutex`, which yields while it
+//!   waits; never take one with interrupts disabled if another thread may hold it.
+//!
+//! Thread stacks: 32 KiB each, mapped at `STACK_REGION + slot * SLOT_SIZE` with 32 KiB of
+//! unmapped guard below (a stack overflow page-faults instead of corrupting a neighbour).
+//! Kernel code is soft-float (no x87 state to save).
+
+use crate::arch::gdt::{KERNEL_CODE, KERNEL_DATA};
+use crate::arch::idt::TrapFrame;
+use crate::arch::{self, pit};
+use crate::mm::{self, PAGE_SIZE, frame, paging};
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicBool, Ordering};
+use spin::Mutex;
+
+pub const YIELD_VECTOR: u32 = 0x81;
+pub const STACK_REGION: u32 = 0xE000_0000;
+const SLOT_SIZE: u32 = 64 * 1024;
+const SLOTS: u32 = 64;
+pub const STACK_SIZE: u32 = 32 * 1024;
+/// Fill pattern for new stacks, to measure how deep they've been used.
+const STACK_FILL: u32 = 0x4B53_5441; // "ATSK"
+const EFLAGS_IF: u32 = 1 << 9;
+const EFLAGS_RESERVED: u32 = 1 << 1;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Running,
+    Ready,
+    /// Blocked until the next hardware interrupt.
+    WaitIrq,
+    /// Finished; its stack is freed by `reap`.
+    Dead,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Running => "run",
+            State::Ready => "ready",
+            State::WaitIrq => "wait",
+            State::Dead => "dead",
+        }
+    }
+}
+
+struct Thread {
+    id: u32,
+    name: String,
+    state: State,
+    /// Saved `TrapFrame` address while not running.
+    esp: u32,
+    /// Stack slot, or None for the boot stack (thread 0).
+    slot: Option<u32>,
+    idle: bool,
+    /// Timer ticks spent running (CPU time in 10 ms units).
+    ticks: u32,
+    /// Times switched to.
+    runs: u32,
+}
+
+struct Sched {
+    threads: Vec<Thread>,
+    current: usize,
+    next_id: u32,
+    slots_used: u64,
+}
+
+/// Only locked with interrupts disabled.
+static SCHED: Mutex<Sched> = Mutex::new(Sched { threads: Vec::new(), current: 0, next_id: 0, slots_used: 0 });
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    Tick,
+    Irq,
+    Yield,
+}
+
+global_asm!(
+    r#"
+    .global thread_start
+thread_start:
+    /* First run of a thread: the scheduler's frame put the closure pointer in EAX. */
+    xor ebp, ebp
+    push eax
+    call {entry}
+    ud2
+"#,
+    entry = sym thread_entry,
+);
+
+unsafe extern "C" {
+    fn thread_start();
+}
+
+type Entry = Box<dyn FnOnce() + Send>;
+
+extern "C" fn thread_entry(arg: u32) -> ! {
+    let f = unsafe { Box::from_raw(arg as *mut Entry) };
+    f();
+    exit()
+}
+
+fn slot_top(slot: u32) -> u32 {
+    STACK_REGION + (slot + 1) * SLOT_SIZE
+}
+
+fn slot_bottom(slot: u32) -> u32 {
+    slot_top(slot) - STACK_SIZE
+}
+
+/// Is `addr` in a thread stack's guard area? Returns the slot.
+pub fn guard_slot(addr: u32) -> Option<u32> {
+    if !(STACK_REGION..STACK_REGION + SLOTS * SLOT_SIZE).contains(&addr) {
+        return None;
+    }
+    let slot = (addr - STACK_REGION) / SLOT_SIZE;
+    (addr < slot_bottom(slot)).then_some(slot)
+}
+
+/// Make the running boot code thread 0 ("main") and start the idle thread. Call before
+/// interrupts are enabled, after the heap is up.
+pub fn init() {
+    arch::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        s.threads.push(Thread {
+            id: 0,
+            name: String::from("main"),
+            state: State::Running,
+            esp: 0,
+            slot: None,
+            idle: false,
+            ticks: 0,
+            runs: 1,
+        });
+        s.next_id = 1;
+    });
+    spawn_inner("idle", true, Box::new(|| loop {
+        arch::halt_until_interrupt();
+    }))
+    .expect("sched: can't create the idle thread");
+    ACTIVE.store(true, Ordering::Release);
+}
+
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
+/// Start a kernel thread running `f`. Returns its id.
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<u32, &'static str> {
+    reap();
+    spawn_inner(name, false, Box::new(f))
+}
+
+fn spawn_inner(name: &str, idle: bool, f: Entry) -> Result<u32, &'static str> {
+    let slot = arch::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let slot = (0..SLOTS).find(|&i| s.slots_used & (1 << i) == 0)?;
+        s.slots_used |= 1 << slot;
+        Some(slot)
+    })
+    .ok_or("too many threads")?;
+
+    // Map the stack (the guard area below it stays unmapped).
+    let bottom = slot_bottom(slot);
+    for page in 0..STACK_SIZE / PAGE_SIZE {
+        let virt = bottom + page * PAGE_SIZE;
+        let mapped = frame::alloc().map(|phys| (phys, paging::map(virt, phys, paging::WRITABLE)));
+        if !matches!(mapped, Some((_, Ok(())))) {
+            if let Some((phys, Err(_))) = mapped {
+                frame::free(phys);
+            }
+            free_stack(slot);
+            return Err("out of memory for the thread stack");
+        }
+    }
+    let words = (STACK_SIZE / 4) as usize;
+    unsafe { core::slice::from_raw_parts_mut(bottom as *mut u32, words).fill(STACK_FILL) };
+
+    // The initial frame: "return" from an interrupt into thread_start with EAX = closure.
+    let arg = Box::into_raw(Box::new(f)) as u32;
+    let frame_addr = slot_top(slot) - size_of::<TrapFrame>() as u32;
+    let data = KERNEL_DATA as u32;
+    unsafe {
+        (frame_addr as *mut TrapFrame).write(TrapFrame {
+            gs: data,
+            fs: data,
+            es: data,
+            ds: data,
+            edi: 0,
+            esi: 0,
+            ebp: 0,
+            _esp: 0,
+            ebx: 0,
+            edx: 0,
+            ecx: 0,
+            eax: arg,
+            vector: 0,
+            error: 0,
+            eip: thread_start as *const () as u32,
+            cs: KERNEL_CODE as u32,
+            eflags: EFLAGS_IF | EFLAGS_RESERVED,
+        });
+    }
+
+    let name = String::from(name);
+    let id = arch::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let id = s.next_id;
+        s.next_id += 1;
+        s.threads.push(Thread { id, name, state: State::Ready, esp: frame_addr, slot: Some(slot), idle, ticks: 0, runs: 0 });
+        id
+    });
+    Ok(id)
+}
+
+/// Unmap and free a stack slot's pages, then release the slot.
+fn free_stack(slot: u32) {
+    let bottom = slot_bottom(slot);
+    for page in 0..STACK_SIZE / PAGE_SIZE {
+        if let Some(phys) = paging::unmap(bottom + page * PAGE_SIZE) {
+            frame::free(phys);
+        }
+    }
+    arch::without_interrupts(|| SCHED.lock().slots_used &= !(1 << slot));
+}
+
+/// Free the stacks of finished threads. Normal context only (called from `spawn`, `ps` and
+/// the idle work).
+pub fn reap() {
+    let dead: Vec<Thread> = arch::without_interrupts(|| {
+        let mut s = SCHED.lock();
+        let current_id = s.threads[s.current].id;
+        let mut dead = Vec::new();
+        let mut i = 0;
+        while i < s.threads.len() {
+            if s.threads[i].state == State::Dead && s.threads[i].id != current_id {
+                dead.push(s.threads.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        s.current = s.threads.iter().position(|t| t.id == current_id).unwrap_or(0);
+        dead
+    });
+    for t in dead {
+        if let Some(slot) = t.slot {
+            free_stack(slot);
+        }
+    }
+}
+
+/// Give the CPU to the next ready thread (returns at once if there's none).
+pub fn yield_now() {
+    if active() {
+        unsafe { asm!("int {v}", v = const YIELD_VECTOR) };
+    } else {
+        core::hint::spin_loop();
+    }
+}
+
+/// Block the current thread until the next hardware interrupt, letting other threads run.
+/// Returns with interrupts enabled. The replacement for `sti; hlt` in waiting loops: check
+/// your condition with interrupts disabled, then call this, and nothing can slip in between.
+pub fn wait_interrupt() {
+    if !active() {
+        arch::halt_until_interrupt();
+        return;
+    }
+    arch::disable_interrupts();
+    {
+        let mut s = SCHED.lock();
+        let cur = s.current;
+        if s.threads[cur].idle {
+            drop(s);
+            arch::halt_until_interrupt();
+            return;
+        }
+        s.threads[cur].state = State::WaitIrq;
+    }
+    unsafe { asm!("int {v}", v = const YIELD_VECTOR) };
+    arch::enable_interrupts();
+}
+
+/// End the current thread.
+pub fn exit() -> ! {
+    arch::disable_interrupts();
+    {
+        let mut s = SCHED.lock();
+        let cur = s.current;
+        assert!(s.threads[cur].slot.is_some(), "sched: thread 0 can't exit");
+        s.threads[cur].state = State::Dead;
+    }
+    unsafe { asm!("int {v}", v = const YIELD_VECTOR) };
+    unreachable!("sched: a dead thread was resumed");
+}
+
+/// Called by `isr_dispatch` at the end of every hardware interrupt and yield, with
+/// interrupts disabled. Returns the frame to resume.
+pub fn schedule(frame: *mut TrapFrame, event: Event) -> *mut TrapFrame {
+    if !active() {
+        return frame;
+    }
+    // The interrupted code can't hold SCHED: it's only locked with interrupts disabled.
+    let mut s = SCHED.lock();
+    let cur = s.current;
+    s.threads[cur].esp = frame as u32;
+    if event == Event::Tick {
+        s.threads[cur].ticks += 1;
+    }
+    if event != Event::Yield {
+        for t in s.threads.iter_mut() {
+            if t.state == State::WaitIrq {
+                t.state = State::Ready;
+            }
+        }
+    }
+    if s.threads[cur].state == State::Running {
+        s.threads[cur].state = State::Ready;
+    }
+
+    // Round robin: the next ready thread after the current one (possibly itself), else idle.
+    let n = s.threads.len();
+    let next = (1..=n)
+        .map(|k| (cur + k) % n)
+        .find(|&i| s.threads[i].state == State::Ready && !s.threads[i].idle)
+        .or_else(|| s.threads.iter().position(|t| t.idle))
+        .unwrap_or(cur);
+    if next != cur {
+        s.threads[next].runs += 1;
+    }
+    s.threads[next].state = State::Running;
+    s.current = next;
+    s.threads[next].esp as *mut TrapFrame
+}
+
+pub struct Info {
+    pub id: u32,
+    pub name: String,
+    pub state: State,
+    pub cpu_ms: u64,
+    pub runs: u32,
+    /// (bytes used at most, size), measured from the fill pattern.
+    pub stack: (u32, u32),
+}
+
+/// A snapshot of all threads, for `ps`.
+pub fn threads() -> Vec<Info> {
+    reap();
+    arch::without_interrupts(|| {
+        let s = SCHED.lock();
+        s.threads
+            .iter()
+            .map(|t| {
+                let stack = match t.slot {
+                    Some(slot) => (STACK_SIZE - untouched(slot_bottom(slot), STACK_SIZE, STACK_FILL), STACK_SIZE),
+                    // The boot stack is in .bss, so it started out zeroed.
+                    None => {
+                        let size = mm::stack_top() - mm::stack_bottom();
+                        (size - untouched(mm::stack_bottom(), size, 0), size)
+                    }
+                };
+                Info {
+                    id: t.id,
+                    name: t.name.clone(),
+                    state: t.state,
+                    cpu_ms: t.ticks as u64 * 1000 / pit::TICK_HZ as u64,
+                    runs: t.runs,
+                    stack,
+                }
+            })
+            .collect()
+    })
+}
+
+/// Bytes from `bottom` up that still hold `fill`.
+fn untouched(bottom: u32, size: u32, fill: u32) -> u32 {
+    let words = unsafe { core::slice::from_raw_parts(bottom as *const u32, (size / 4) as usize) };
+    words.iter().take_while(|&&w| w == fill).count() as u32 * 4
+}

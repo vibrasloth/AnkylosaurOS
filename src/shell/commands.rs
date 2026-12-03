@@ -27,6 +27,8 @@ pub static COMMANDS: &[Command] = &[
         crate::console::flush(500);
         arch::reboot()
     }),
+    cmd!("ps", "", System, "threads: state, CPU time, switches, stack use", |_| ps()),
+    cmd!("thread", "spin <secs> [n] | bench [n] | overflow", System, "scheduler tests (thread alone: usage)", thread),
     cmd!("mem", "", Memory, "memory map, frames, paging, heap", |_| mem()),
     cmd!("heaptest", "", Memory, "exercise the heap allocator", |_| heaptest()),
     cmd!("sc520", "", Hardware, "chip info, reset cause, interrupt routing", |_| sc520_info()),
@@ -800,6 +802,100 @@ fn install(args: &mut Args) {
 /// Load tests for chasing resets: `stress cpu` keeps the CPU busy without network traffic;
 /// `stress net` downloads a URL repeatedly (discarding it, nothing touches the disk).
 /// Both feed the watchdog and stop on Ctrl-C.
+// ---- threads -----------------------------------------------------------------------------
+
+fn ps() {
+    println!("  ID NAME         STATE   CPU ms  SWITCHES  STACK used/size");
+    for t in crate::sched::threads() {
+        println!(
+            "{:>4} {:<12} {:<5} {:>8} {:>9}  {:>5} / {} KiB",
+            t.id,
+            t.name,
+            t.state.name(),
+            t.cpu_ms,
+            t.runs,
+            t.stack.0,
+            t.stack.1 / 1024
+        );
+    }
+}
+
+/// Print a line from a background thread, then have the shell redraw its prompt.
+fn bg_println(args: core::fmt::Arguments) {
+    println!("\n{}", args);
+    crate::console::REDRAW.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn thread(args: &mut Args) {
+    use crate::sched;
+    match args.next() {
+        Some("spin") => {
+            let secs = args.next().and_then(parse_num).unwrap_or(10) as u64;
+            let n = args.next().and_then(parse_num).unwrap_or(1);
+            for i in 1..=n {
+                let name = format!("spin{}", i);
+                let r = sched::spawn(&name.clone(), move || {
+                    // Busy loop: never yields, so only preemption lets anything else run.
+                    let start = pit::uptime_ms();
+                    let mut loops = 0u32;
+                    while pit::uptime_ms() - start < secs * 1000 {
+                        loops = loops.wrapping_add(1);
+                        core::hint::black_box(loops);
+                    }
+                    bg_println(format_args!("{}: done, {} loops in {} s", name, loops, secs));
+                });
+                match r {
+                    Ok(id) => println!("started thread {} (spin{}) for {} s", id, i, secs),
+                    Err(e) => return println!("thread: {}", e),
+                }
+            }
+        }
+        Some("bench") => {
+            // Two threads yielding to each other: each yield is one switch.
+            let n = args.next().and_then(parse_num).unwrap_or(20000);
+            static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+            DONE.store(false, core::sync::atomic::Ordering::Relaxed);
+            let start = pit::uptime_ms();
+            if let Err(e) = sched::spawn("bench", move || {
+                for _ in 0..n {
+                    sched::yield_now();
+                }
+                DONE.store(true, core::sync::atomic::Ordering::Relaxed);
+            }) {
+                return println!("thread: {}", e);
+            }
+            let mut mine = 0u32;
+            while !DONE.load(core::sync::atomic::Ordering::Relaxed) {
+                sched::yield_now();
+                mine += 1;
+            }
+            let ms = (pit::uptime_ms() - start).max(1);
+            let switches = n as u64 + mine as u64;
+            println!(
+                "{} switches in {} ms: {} ns per switch (int + scheduler + iret; QEMU timing is meaningless)",
+                switches,
+                ms,
+                ms * 1_000_000 / switches.max(1)
+            );
+        }
+        Some("overflow") => {
+            match sched::spawn("overflow", || {
+                bg_println(format_args!("overflow: recursing on a {} KiB thread stack...", sched::STACK_SIZE / 1024));
+                let n = recurse(0);
+                println!("{}", n); // unreachable
+            }) {
+                Ok(id) => println!("started thread {}", id),
+                Err(e) => println!("thread: {}", e),
+            }
+        }
+        _ => {
+            println!("thread spin <secs> [n]  n busy threads for secs (the shell stays responsive)");
+            println!("thread bench [n]        context switch cost (2 threads yielding n times each)");
+            println!("thread overflow         stack overflow in a thread (fatal: the system halts)");
+        }
+    }
+}
+
 fn stress(args: &mut Args) {
     match args.next() {
         Some("cpu") => {

@@ -2,11 +2,13 @@
 //!
 //! Every vector gets a 16-byte stub (at `isr_stubs + 16 * vector`) that pushes a dummy error
 //! code (unless the CPU pushed a real one) and the vector number, then jumps to `isr_common`,
-//! which saves all registers into a `TrapFrame` and calls `isr_dispatch`.
+//! which saves all registers into a `TrapFrame` and calls `isr_dispatch`. That returns the
+//! frame to resume: the same one, or another thread's (a context switch, see sched.rs).
 
 use super::gdt::{self, DOUBLE_FAULT_TSS, DescriptorTablePointer, KERNEL_CODE, KERNEL_DATA};
 use super::{pic, pit};
 use crate::drivers::uart;
+use crate::sched;
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -43,7 +45,7 @@ isr_common:
     cld
     push %esp              /* &TrapFrame */
     call isr_dispatch
-    add $4, %esp
+    mov %eax, %esp         /* the frame to resume (another thread's after a switch) */
     pop %gs
     pop %fs
     pop %es
@@ -172,13 +174,18 @@ const EXCEPTION_NAMES: [&str; 32] = [
 ];
 
 #[unsafe(no_mangle)]
-extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
+extern "C" fn isr_dispatch(frame_ptr: *mut TrapFrame) -> *mut TrapFrame {
+    let frame = unsafe { &mut *frame_ptr };
     match frame.vector {
-        0..32 => exception(frame),
+        0..32 => {
+            exception(frame);
+            frame_ptr
+        }
+        sched::YIELD_VECTOR => sched::schedule(frame_ptr, sched::Event::Yield),
         v if v >= IRQ_BASE && v < IRQ_BASE + 16 => {
             let irq = (v - IRQ_BASE) as u8;
             if pic::is_spurious(irq) {
-                return;
+                return frame_ptr;
             }
             match irq {
                 0 => {
@@ -195,10 +202,12 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
                 }
             }
             pic::eoi(irq);
+            sched::schedule(frame_ptr, if irq == 0 { sched::Event::Tick } else { sched::Event::Irq })
         }
         v => {
             unsafe { uart::CONSOLE.force_unlock() };
             crate::println!("unexpected interrupt vector {}", v);
+            frame_ptr
         }
     }
 }
@@ -248,6 +257,8 @@ fn region_hint(addr: u32) -> &'static str {
         "null pointer dereference"
     } else if (guard..guard + 0x1000).contains(&addr) {
         "kernel stack overflow (hit guard page)"
+    } else if sched::guard_slot(addr).is_some() {
+        "thread stack overflow (hit guard area)"
     } else if (crate::mm::kernel_start()..crate::mm::kernel_ro_end()).contains(&addr) {
         "kernel code/rodata is read-only"
     } else if addr >= crate::mm::heap::HEAP_START
@@ -278,6 +289,10 @@ pub extern "C" fn double_fault_task() -> ! {
     let guard = crate::mm::stack_guard();
     if t.esp >= guard && t.esp < crate::mm::stack_bottom() + 256 {
         crate::println!("ESP {:#010x} is at the boot stack guard page: kernel stack overflow", t.esp);
+    }
+    if let Some(slot) = sched::guard_slot(t.esp.wrapping_sub(4)) {
+        // (Don't look up the owner's name here: that takes the scheduler lock.)
+        crate::println!("ESP {:#010x} is at the guard area of thread stack slot {}: stack overflow", t.esp, slot);
     }
     crate::println!("EIP={:08x} CS={:04x} EFLAGS={:08x}", t.eip, t.cs, t.eflags);
     crate::println!("EAX={:08x} EBX={:08x} ECX={:08x} EDX={:08x}", t.eax, t.ebx, t.ecx, t.edx);

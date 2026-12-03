@@ -10,7 +10,7 @@ use crate::arch::{self, pit, port};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
-use spin::Mutex;
+use crate::sync::Mutex;
 
 const BASE: u16 = 0x1F0;
 const CTRL: u16 = 0x3F6;

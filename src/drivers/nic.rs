@@ -18,7 +18,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
-use spin::Mutex;
+use crate::sync::Mutex;
 
 pub const BUF_SIZE: usize = 1536;
 pub const MTU: usize = 1514; // Ethernet header + 1500 payload, no CRC

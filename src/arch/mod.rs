@@ -42,9 +42,16 @@ pub fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Atomically enable interrupts and halt until the next one (`sti` takes effect after the
-/// following instruction, so no interrupt can slip in between and be missed).
+/// Wait for the next interrupt with interrupts enabled. Once the scheduler runs, this blocks
+/// only the current thread (`sched::wait_interrupt`); other threads keep running.
 pub fn enable_interrupts_and_halt() {
+    crate::sched::wait_interrupt();
+}
+
+/// Atomically enable interrupts and halt the CPU until the next one (`sti` takes effect after
+/// the following instruction, so no interrupt can slip in between and be missed). Stops every
+/// thread: only for the idle thread and before the scheduler starts.
+pub fn halt_until_interrupt() {
     unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
 }
 
