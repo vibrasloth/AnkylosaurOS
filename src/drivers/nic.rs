@@ -59,7 +59,7 @@ pub trait Hw: Send {
     fn rx_release(&mut self);
     /// Chip state for `nic` (link, status register, ...).
     fn describe(&mut self) -> String;
-    /// Periodic housekeeping from the idle loop (e.g. link changes). Rate-limits itself.
+    /// Periodic housekeeping from the network thread (e.g. link changes). Rate-limits itself.
     fn service(&mut self) {}
 }
 
@@ -253,7 +253,7 @@ pub fn init() -> usize {
     nics.len()
 }
 
-/// Idle-loop work: driver housekeeping, and draining received frames on NICs the network
+/// Network-thread work: driver housekeeping, and draining received frames on NICs the network
 /// stack doesn't own (keeps their RX rings from filling up).
 pub fn idle_poll(owned_by_stack: Option<usize>) {
     let pending = PENDING.swap(false, Ordering::Relaxed);

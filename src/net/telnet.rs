@@ -20,7 +20,7 @@ use smoltcp::time::Duration;
 
 pub const PORT: u16 = 23;
 
-/// A console notice from the idle loop: print it, then have the line editor redraw the
+/// A console notice from the network thread: print it, then have the line editor redraw the
 /// prompt and whatever was being typed below it.
 macro_rules! notice {
     ($($arg:tt)*) => {{

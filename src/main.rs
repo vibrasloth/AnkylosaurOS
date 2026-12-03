@@ -130,18 +130,32 @@ pub extern "C" fn kmain(magic: u32, mbi: u32) -> ! {
         println!("net: no supported network controllers found");
     } else {
         net::init();
+        if let Err(e) = sched::spawn("net", net_thread) {
+            println!("net: can't start the network thread: {}", e);
+        }
     }
 
     shell::run()
 }
 
-/// Work done whenever the kernel is idle (from the shell's input wait): feed the watchdog,
-/// service the NICs.
+/// Work done whenever the shell waits for input: feed the watchdog (so a wedged shell or
+/// scheduler resets the board) and free finished threads.
 pub fn idle() {
     drivers::sc520::watchdog_feed();
-    let owned = net::owned_nic();
-    net::poll();
-    drivers::nic::idle_poll(owned);
+    sched::reap();
+}
+
+/// The network thread: runs the stack (DHCP, TCP services, telnet) and drains the NICs it
+/// doesn't own, then sleeps until the next interrupt (a NIC IRQ, or the 10 ms tick).
+/// Commands that drive the stack themselves (`ping`, `install`) hold the NET lock meanwhile;
+/// this thread then just skips its turn.
+fn net_thread() {
+    loop {
+        let owned = net::owned_nic();
+        net::poll();
+        drivers::nic::idle_poll(owned);
+        arch::enable_interrupts_and_halt();
+    }
 }
 
 #[panic_handler]

@@ -112,10 +112,10 @@ impl fmt::Write for NetOut<'_> {
     }
 }
 
-/// When `OUT` is filling up, run the network stack so it drains to the client, instead of
-/// dropping the output of a long command that doesn't poll the network itself. Only where
-/// that's safe: interrupts on (not an exception path), and neither the stack nor the NICs
-/// locked further up our own call stack (single CPU, and IRQ handlers take neither lock).
+/// When `OUT` is filling up, wait for it to drain to the client instead of dropping output.
+/// Polls the stack directly when it's free (fastest); otherwise the network thread, or the
+/// command holding the stack, does it while we wait. Only with interrupts on (not on an
+/// exception path). Gives up after a second and marks the client stalled.
 fn make_room() {
     if !ATTACHED.load(Ordering::Relaxed) || STALLED.load(Ordering::Relaxed) || !arch::interrupts_enabled() {
         return;
@@ -130,8 +130,9 @@ fn make_room() {
             STALLED.store(true, Ordering::Relaxed);
             return;
         }
-        if crate::drivers::nic::NICS.try_lock().is_none() || !crate::net::poll() {
-            return; // busy further up the stack: drop instead
+        // try_lock first: NICS may be held further up our own call stack.
+        if crate::drivers::nic::NICS.try_lock().is_some() {
+            crate::net::poll();
         }
         crate::drivers::sc520::watchdog_feed();
         arch::enable_interrupts_and_halt();

@@ -7,7 +7,7 @@
 //!   ip=dhcp                            (default)
 //!   ip=192.168.1.50/24,192.168.1.1     static address and gateway
 //!
-//! Everything runs from normal context: `poll()` is called from the idle loop, and commands
+//! Everything runs from normal context: `poll()` is called by the network thread, and commands
 //! like `ping` poll the stack themselves while they wait.
 
 mod device;
@@ -19,6 +19,7 @@ use crate::arch::{self, pit};
 use crate::drivers::nic;
 use crate::{print, println};
 use alloc::vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use alloc::vec::Vec;
 use device::NicPhy;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
@@ -260,11 +261,12 @@ pub fn init() -> bool {
             }
         }
     }
+    OWNED_NIC.store(index, Ordering::Relaxed);
     *NET.lock() = Some(net);
     true
 }
 
-/// Called from the idle loop. False if the stack is down or in use further up the stack.
+/// Called by the network thread. False if the stack is down or busy (another poller holds it).
 pub fn poll() -> bool {
     if let Some(mut guard) = NET.try_lock() {
         if let Some(net) = guard.as_mut() {
@@ -275,9 +277,12 @@ pub fn poll() -> bool {
     false
 }
 
-/// NIC index owned by the stack (others are drained by the idle loop).
+/// NIC index owned by the stack (the network thread drains the others). Kept outside NET:
+/// whoever asks must get the answer even while a command (`ping`, a download) holds NET.
+static OWNED_NIC: AtomicUsize = AtomicUsize::new(usize::MAX);
+
 pub fn owned_nic() -> Option<usize> {
-    NET.try_lock().and_then(|g| g.as_ref().map(|n| n.nic))
+    Some(OWNED_NIC.load(Ordering::Relaxed)).filter(|&i| i != usize::MAX)
 }
 
 /// Run `f` with the network state, if the stack is up.

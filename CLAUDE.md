@@ -77,8 +77,9 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   are `sync::Mutex` (spins with `yield_now`): take only with interrupts on, never in an IRQ.
 - Verified on the board: `thread bench` = ~4 us (~530 cycles) per yield + switch; `thread spin
   30 2` with the watchdog on (shell stays responsive, no reset).
-- `thread spin|bench|overflow` exercise it; `ps` lists threads. Not yet: network thread,
-  per-session shells, sleeping on events/timeouts instead of waking every tick, priorities.
+- Threads: 0 main (shell), 1 idle, 2 net (`net_thread` in main.rs, spawned after `net::init`).
+  Verified on the board: HTTP and inbound ping answer while the shell runs `stress cpu 10`.
+- `thread spin|bench|overflow` exercise it; `ps` lists threads. Not yet: per-session shells, sleeping on events/timeouts instead of waking every tick, priorities.
 
 ## SC520 (src/drivers/sc520.rs)
 - Sources: NetBSD `sys/arch/i386/pci/elan520reg.h`, FreeBSD `sys/i386/i386/elan-mmcr.c` +
@@ -88,8 +89,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Error LED = PIO9 (PIOSET/PIOCLR 0x0200). Free pins on the net4501: PIO 5-8, 11, 12, 21, 22;
   `set_direction`/`set_level` refuse anything else.
 - Watchdog: every WDTMRCTL write needs keys 0x3333,0xCCCC; feed = 0xAAAA,0x5555; clear GPECHO
-  around writes (silicon bug). Fed from the idle loop in `uart::read_byte`, so a busy-looping
-  or wedged kernel gets reset.
+  around writes (silicon bug). Fed from `crate::idle()` (the shell's input wait, woken every
+  tick), so a wedged shell or scheduler gets reset; busy *threads* don't starve it.
 - RESSTA is read+cleared at boot (reset cause); verified: watchdog bit survives to the next boot. RESCFG bit 0 = software reset (`arch::reboot`), verified; it leaves RESSTA at 0, as does power-on.
   A triple fault (`crash triple`) is recorded as CPU shutdown (verified), so any reset that
   shows `[none recorded]` without a `reboot` was not a kernel crash or the watchdog.
@@ -122,20 +123,26 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - The IRQ handler (registered via `idt::register_irq`; lines can be shared) only acks the chip and
   sets `nic::PENDING`; descriptor work happens in `Nic::receive/transmit` from normal
   context. All RAP+RDP/BDP pairs run with interrupts disabled.
-- `crate::idle()` (main.rs) is called from the shell's input wait: feeds the watchdog and
-  drains unclaimed RX frames. The timer also wakes the idle loop, so a lost NIC interrupt
-  costs at most 10 ms.
+- The network thread (`net_thread`, main.rs) runs `net::poll()` and `nic::idle_poll` (driver
+  housekeeping, drains RX on NICs the stack doesn't own), then waits for the next interrupt;
+  the tick wakes it too, so a lost NIC interrupt costs at most 10 ms. `net::owned_nic()` is a
+  static, not read through NET: a command holding NET mustn't make eth0 look unowned (the
+  thread would then drain and drop the stack's frames; that broke downloads once).
 - QEMU emulates the Am79C970A (chip id 0x2621) via the pcnet driver.
   slirp answers ARP for 10.0.2.2 (gateway) and 10.0.2.3 (DNS): `arping eth0 10.0.2.2 10.0.2.15`.
 - Network stack (src/net/): smoltcp 0.14 (no default features). One `Interface` on the NIC
   chosen by cmdline `netif=` (default eth0), DHCP or `ip=a.b.c.d/nn,gw`. `net::poll()` runs
-  from `crate::idle()`; it locks `NICS` only around `iface.poll` so services (HTTP status page)
+  in the network thread; it locks `NICS` only around `iface.poll` so services (HTTP status page)
   can read NIC stats. Commands that wait (`ping`) hold the `NET` lock and poll the stack
   themselves. TX is zero-copy via `Nic::transmit_with`; RX copies out of the DMA buffer.
 - HTTP server: 3 sockets listening on :80 (TIME-WAIT tolerance). Don't use `may_recv()` to
   detect a departed client: it's false in SYN-RECEIVED. Check for `State::CloseWait`.
 - QEMU: host port 4501 → guest :80 on eth0 (`HTTP_PORT` env). Test with curl while the kernel
-  runs in the background. smoltcp answers ICMP echo itself; slirp answers ping to 10.0.2.2.
+  runs in the background. smoltcp answers ICMP echo itself (needs its `auto-icmp-echo-reply`
+  feature: a default one, and we build with default-features off; it was missing until
+  2026-12-03, so the board never answered pings). slirp answers ping to 10.0.2.2 but can't
+  ping the guest; to test inbound traffic, connect two QEMUs with `-netdev socket,listen=` /
+  `connect=` (distinct `mac=`, `-append ip=10.9.0.x/24`) and ping one from the other.
 - Console (src/console.rs): `print!` goes to the UART and, while a telnet client is attached,
   into `console::OUT` (16 KiB, NVT CRLF form); input merges the UART ring with `console::IN`.
   Read input via `console::{try_read, read_byte}`, never `uart::` directly. When OUT fills,
