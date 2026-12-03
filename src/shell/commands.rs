@@ -24,6 +24,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("boot", "", System, "boot loader info", |_| boot()),
     cmd!("reboot", "", System, "reset the board", |_| {
         println!("rebooting...");
+        crate::console::flush(500);
         arch::reboot()
     }),
     cmd!("mem", "", Memory, "memory map, frames, paging, heap", |_| mem()),
@@ -40,6 +41,11 @@ pub static COMMANDS: &[Command] = &[
     cmd!("netstat", "", Network, "TCP socket states", |_| {
         for l in crate::net::netstat() {
             println!("{}", l);
+        }
+    }),
+    cmd!("logout", "", Network, "end the telnet session (the network console)", |_| {
+        if !crate::net::telnet::request_logout() {
+            println!("no telnet session");
         }
     }),
     cmd!("ping", "<ip> [count]", Network, "ICMP echo (Ctrl-C stops)", ping),
@@ -810,7 +816,7 @@ fn stress(args: &mut Args) {
                 if rounds % 64 == 0 {
                     print!("\r  {} s, {} MiB checksummed", (pit::uptime_ms() - start) / 1000, rounds / 16);
                 }
-                if crate::drivers::uart::try_read() == Some(0x03) {
+                if crate::console::try_read() == Some(0x03) {
                     println!("\n^C");
                     break;
                 }
@@ -918,7 +924,7 @@ fn stress_mem(passes: u32, down: bool) {
                 }
                 if n % 256 == 0 {
                     sc520::watchdog_feed();
-                    if crate::drivers::uart::try_read() == Some(0x03) {
+                    if crate::console::try_read() == Some(0x03) {
                         println!(" ^C");
                         crate::breadcrumb::clear();
                         break 'outer;

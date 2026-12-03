@@ -35,6 +35,23 @@ In QEMU, `cargo qemu` forwards host port 4501 to the guest's web server:
 `curl http://127.0.0.1:4501/` (change with `HTTP_PORT=...`). Shell: `ifconfig`,
 `ip dhcp | ip <addr/len> [gw]`, `ping <ip> [count]`, `netstat`, `nic`, `arping`.
 
+### Network console (telnet)
+
+`telnet <board-ip>` (port 23) attaches to the same shell as the serial console: both ends see
+all output and either can type. One client at a time (a second one is told the console is in
+use); `logout` ends the session, and a client that vanishes is dropped after ~2 minutes (TCP
+keep-alive). Settings (cmdline or `ANKYLO.CFG`):
+
+```
+telnet_password=something   # asked before attaching; clear text, trusted LAN only
+telnet=off                  # no server at all
+```
+
+Without a password anyone on the LAN gets the full shell (`poke`, `install`, `reboot`...).
+Ctrl-C reaches commands that poll the network (`ping`, `install` download, `stress net`);
+`stress cpu|mem` only see Ctrl-C from the serial side. A fatal fault is only reported on serial.
+In QEMU: `telnet 127.0.0.1 4523` (`TELNET_PORT=...`).
+
 ## Booting from the CF card
 
 ```sh
@@ -147,3 +164,4 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
 7. ✅ Networking via smoltcp: DHCP/static, ping both ways, HTTP status page with LED control
 8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ANKYLO.CFG, bootable CF image (verified on the board)
 9. ✅ `install`: update the CF card over the network (HTTP download, ATA writes, verify), verified on the board: 15.6 MiB in 3.2 s (~4.9 MB/s), compare + write + verify in 18 s
+10. ✅ Network console: telnet on port 23 sharing the shell with COM1, optional password (verified on the board)

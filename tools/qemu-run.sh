@@ -16,8 +16,9 @@ args=(
     -kernel "$KERNEL"
     # Three AMD PCnet NICs, like the net4501's Am79C973s.
     # romfile= disables the iPXE option ROMs (faster boot, quieter console).
-    # eth0: host port $HTTP_PORT (default 4501) forwards to the guest's web server on :80.
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:${HTTP_PORT:-4501}-:80 -device pcnet,netdev=n0,romfile=
+    # eth0: host port $HTTP_PORT (default 4501) forwards to the guest's web server on :80,
+    # $TELNET_PORT (default 4523) to its telnet console on :23.
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:${HTTP_PORT:-4501}-:80,hostfwd=tcp:127.0.0.1:${TELNET_PORT:-4523}-:23 -device pcnet,netdev=n0,romfile=
     -netdev user,id=n1 -device pcnet,netdev=n1,romfile=
     -netdev user,id=n2 -device pcnet,netdev=n2,romfile=
 )

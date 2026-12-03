@@ -7,6 +7,7 @@ mod arch;
 mod boot;
 mod breadcrumb;
 mod config;
+mod console;
 mod crc;
 mod drivers;
 mod fs;

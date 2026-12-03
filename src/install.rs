@@ -14,7 +14,7 @@
 use crate::arch::pit;
 use crate::crc::Crc32;
 use crate::drivers::ata::{self, SECTOR};
-use crate::drivers::{sc520, uart};
+use crate::drivers::sc520;
 use crate::mm::{PAGE_SIZE, frame};
 use crate::net::fetch;
 use crate::{config, fs, print, println};
@@ -128,7 +128,7 @@ fn check_image(img: &RamImage, disk_sectors: u32) -> Result<u32, String> {
 
 fn confirm(question: &str) -> bool {
     print!("{} [y/N] ", question);
-    let answer = uart::read_byte();
+    let answer = crate::console::read_byte();
     let yes = matches!(answer, b'y' | b'Y');
     println!("{}", if yes { "y" } else { "n" });
     yes

@@ -92,24 +92,6 @@ impl Server {
     }
 }
 
-impl Server {
-    /// (socket state, local endpoint, remote endpoint) for each HTTP socket.
-    pub fn socket_states(&self, sockets: &SocketSet<'static>) -> Vec<String> {
-        self.conns
-            .iter()
-            .map(|c| {
-                let s = sockets.get::<tcp::Socket>(c.handle);
-                format!(
-                    "tcp  {:<12} local {:<21} remote {}",
-                    format!("{}", s.state()),
-                    s.local_endpoint().map_or(format!("*:{}", PORT), |e| format!("{}", e)),
-                    s.remote_endpoint().map_or(String::from("-"), |e| format!("{}", e))
-                )
-            })
-            .collect()
-    }
-}
-
 fn respond(request: &[u8], count: u32) -> Vec<u8> {
     let head = core::str::from_utf8(request).unwrap_or("");
     let mut first = head.lines().next().unwrap_or("").split_whitespace();

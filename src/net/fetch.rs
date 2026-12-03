@@ -5,7 +5,7 @@
 
 use super::NET;
 use crate::arch::{self, pit};
-use crate::drivers::{sc520, uart};
+use crate::drivers::sc520;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -153,7 +153,7 @@ pub fn get(
                 _ => {}
             }
 
-            if uart::try_read() == Some(0x03) {
+            if crate::console::try_read() == Some(0x03) {
                 return Err(String::from("interrupted"));
             }
             if progressed {

@@ -6,9 +6,9 @@
 //!   Up/Down, Ctrl-P/N       history     Tab                  complete command name
 //!   Backspace, Delete       delete      Ctrl-U / Ctrl-K      kill to start / end
 //!   Ctrl-W                  delete word Ctrl-L               clear screen
-//!   Ctrl-C                  cancel line
+//!   Ctrl-C                  cancel line Ctrl-R               redraw line
 
-use crate::drivers::uart;
+use crate::console;
 use crate::{print, println};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -33,6 +33,7 @@ enum Key {
     KillWord,
     Clear,
     Cancel,
+    Redraw,
     Ignore,
 }
 
@@ -77,7 +78,7 @@ impl Editor {
 
     fn read_key(&mut self) -> Key {
         loop {
-            let b = uart::read_byte();
+            let Some(b) = console::read_input() else { return Key::Redraw };
             // Treat CR, LF and CRLF all as one Enter.
             let was_cr = core::mem::replace(&mut self.last_was_cr, b == b'\r');
             return match b {
@@ -97,6 +98,7 @@ impl Editor {
                 0x17 => Key::KillWord,
                 0x0C => Key::Clear,
                 0x03 => Key::Cancel,
+                0x12 => Key::Redraw,
                 0x1B => self.read_escape(),
                 0x20..=0x7E => Key::Char(b),
                 _ => Key::Ignore,
@@ -106,11 +108,11 @@ impl Editor {
 
     /// Parse the rest of an escape sequence: ESC [ <params> <final> or ESC O <final>.
     fn read_escape(&mut self) -> Key {
-        match uart::read_byte() {
+        match console::read_byte() {
             b'[' => {
                 let mut param: u32 = 0;
                 loop {
-                    let b = uart::read_byte();
+                    let b = console::read_byte();
                     match b {
                         b'0'..=b'9' => param = param * 10 + (b - b'0') as u32,
                         b';' => param = 0,
@@ -133,7 +135,7 @@ impl Editor {
                     }
                 }
             }
-            b'O' => match uart::read_byte() {
+            b'O' => match console::read_byte() {
                 b'H' => Key::Home,
                 b'F' => Key::End,
                 b'A' => Key::Up,
@@ -247,6 +249,7 @@ impl Editor {
                     println!("^C");
                     return String::new();
                 }
+                Key::Redraw => line.redraw(),
                 Key::Tab => self.complete(&mut line, &complete),
                 _ => {}
             }

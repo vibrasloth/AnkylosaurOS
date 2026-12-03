@@ -13,9 +13,10 @@
 mod device;
 pub mod fetch;
 mod http;
+pub mod telnet;
 
 use crate::arch::{self, pit};
-use crate::drivers::{nic, uart};
+use crate::drivers::nic;
 use crate::{print, println};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -48,6 +49,7 @@ pub struct Net {
     dhcp: Option<SocketHandle>,
     icmp: SocketHandle,
     http: http::Server,
+    telnet: telnet::Server,
 }
 
 static NET: Mutex<Option<Net>> = Mutex::new(None);
@@ -76,6 +78,7 @@ impl Net {
         self.poll_iface();
         self.service_dhcp();
         self.http.service(&mut self.sockets);
+        self.telnet.service(&mut self.sockets);
         self.poll_iface(); // send whatever the services queued
     }
 
@@ -151,14 +154,45 @@ impl Net {
     }
 }
 
-/// One line per socket for `netstat`.
+/// One line per TCP socket for `netstat`.
 pub fn netstat() -> Vec<alloc::string::String> {
+    use alloc::format;
+    use smoltcp::socket::Socket;
     with(|n| {
-        let mut v = n.http.socket_states(&n.sockets);
-        v.push(alloc::format!("http requests served: {}", n.http.requests));
+        let mut v: Vec<_> = n
+            .sockets
+            .iter()
+            .filter_map(|(_, s)| match s {
+                Socket::Tcp(s) => Some(s),
+                _ => None,
+            })
+            .map(|s| {
+                let local = match s.local_endpoint() {
+                    Some(e) => format!("{}", e),
+                    None => format!("*:{}", s.listen_endpoint().port),
+                };
+                let remote = s.remote_endpoint().map_or(alloc::string::String::from("-"), |e| format!("{}", e));
+                format!("tcp  {:<12} local {:<21} remote {}", format!("{}", s.state()), local, remote)
+            })
+            .collect();
+        v.push(format!("http requests served: {}, telnet sessions: {}", n.http.requests, n.telnet.sessions));
         v
     })
     .unwrap_or_default()
+}
+
+fn telnet_note(t: &telnet::Server) -> &'static str {
+    match (t.enabled, t.has_password()) {
+        (false, _) => "",
+        (true, true) => ", telnet on port 23",
+        (true, false) => ", telnet on port 23 (no password)",
+    }
+}
+
+/// All console output queued for the telnet client has been sent and acknowledged (or
+/// there's no client, or the stack is busy elsewhere).
+pub fn console_flushed() -> bool {
+    NET.try_lock().and_then(|g| g.as_ref().map(|n| n.telnet.flushed(&n.sockets))).unwrap_or(true)
 }
 
 /// Bring up the stack on the configured NIC. Returns false if there's no such NIC.
@@ -192,6 +226,8 @@ pub fn init() -> bool {
         icmp::PacketBuffer::new(vec![icmp::PacketMetadata::EMPTY; 4], vec![0; 1024]),
     ));
     let http = http::Server::new(&mut sockets);
+    let telnet = telnet::Server::new(&mut sockets);
+    let services = telnet_note(&telnet);
 
     let mut net = Net {
         nic: index,
@@ -204,18 +240,19 @@ pub fn init() -> bool {
         dhcp: None,
         icmp,
         http,
+        telnet,
     };
 
     if ip_arg == "dhcp" {
         net.use_dhcp();
-        println!("net: {} up, requesting DHCP lease; http on port 80", nic_name);
+        println!("net: {} up, requesting DHCP lease; http on port 80{}", nic_name, services);
     } else {
         let mut parts = ip_arg.split(',');
         match parts.next().and_then(parse_cidr) {
             Some(addr) => {
                 let gw = parts.next().and_then(|g| g.parse().ok());
                 net.use_static(addr, gw);
-                println!("net: {} up, static {}; http on port 80", nic_name, addr);
+                println!("net: {} up, static {}; http on port 80{}", nic_name, addr, services);
             }
             None => {
                 println!("net: bad ip= '{}', falling back to DHCP", ip_arg);
@@ -227,13 +264,15 @@ pub fn init() -> bool {
     true
 }
 
-/// Called from the idle loop.
-pub fn poll() {
+/// Called from the idle loop. False if the stack is down or in use further up the stack.
+pub fn poll() -> bool {
     if let Some(mut guard) = NET.try_lock() {
         if let Some(net) = guard.as_mut() {
             net.poll();
+            return true;
         }
     }
+    false
 }
 
 /// NIC index owned by the stack (others are drained by the idle loop).
@@ -297,7 +336,7 @@ pub fn ping(target: Ipv4Address, count: u32) {
                     }
                 }
             }
-            if uart::try_read() == Some(0x03) {
+            if crate::console::try_read() == Some(0x03) {
                 println!("^C");
                 break 'outer;
             }

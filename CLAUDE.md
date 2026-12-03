@@ -73,18 +73,15 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - RESSTA is read+cleared at boot (reset cause); verified: watchdog bit survives to the next boot. RESCFG bit 0 = software reset (`arch::reboot`), verified; it leaves RESSTA at 0, as does power-on.
   A triple fault (`crash triple`) is recorded as CPU shutdown (verified), so any reset that
   shows `[none recorded]` without a `reboot` was not a kernel crash or the watchdog.
-- Open issue (2026-11-22): 3 unexplained resets ([none recorded]) during `install` downloads.
-  `stress cpu 300`, `stress net` (20 x 16 MiB, CRCs correct) and `stress mem 3` (~55 MiB, no
-  errors) all passed; install downloads still reset ~3 in 7. Only install combines NIC DMA
-  with heavy CPU writes to RAM (peak power draw): suspect the power supply. Install is safe
-  regardless (nothing is written before the image is fully downloaded and checked).
-  Later: `stress mem 1` alone (no network) also reset, so it's heavy RAM writes, not the NIC.
-  Breadcrumbs (src/breadcrumb.rs, CMOS 0x7A-0x7F, printed at boot) caught two: both pass 1,
-  first pattern, *writing*, at 0x0098f000 and 0x00a19000 (~4-5 MiB / ~150 ms into the sweep,
-  one right after a power-on). Not a fixed address; looks like the idle -> full-bandwidth
-  load step. `stress mem 1 down` (top-down sweep, breadcrumb has ms since start) added to
-  tell time from place; several power-on/reboot tries didn't reproduce it yet (rare now).
-  Still unknown: the power adapter's rating. Next: more `down` runs, or try another PSU.
+- Resolved (2026-11-30): unexplained resets ([none recorded]) were the **worn original power
+  adapter** (SMP SAD112, 12 V 1 A). Symptoms: resets during the first heavy RAM-write sweep
+  after a boot (install download, `stress mem`; breadcrumbs caught two at ~4-5 MiB / ~150 ms
+  into pass 1 writing), later resets at idle, comBIOS POST loops showing `0000 Mbyte Memory`,
+  and a buzzing board. CPU, NIC (`stress net`) and RAM contents (`stress mem` verify) were all
+  fine. A new adapter (12 V DC, >= 1 A, 5.5 x 2.1 mm plug, center positive; manual: 2.1 mm
+  jack, 6-20 V, 10 W max) fixed it: boots first try, `stress mem 1` / `stress mem 1 down`
+  after power-on pass. Not yet re-tested: first `install` of a boot. Breadcrumbs
+  (src/breadcrumb.rs, CMOS 0x7A-0x7F, printed at boot) and `stress` stay as diagnostics.
 - GP timer 2 free-runs at 33.333 MHz/4 = 8.33 MHz (16-bit, wraps every 7.9 ms).
 - PIT clock on the Élan = 1189161 Hz (32768*45*25/31), not 1193182.
 - Running the *board* build in QEMU is a useful smoke test (no faults), but the MMCR reads
@@ -119,6 +116,16 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   detect a departed client: it's false in SYN-RECEIVED. Check for `State::CloseWait`.
 - QEMU: host port 4501 → guest :80 on eth0 (`HTTP_PORT` env). Test with curl while the kernel
   runs in the background. smoltcp answers ICMP echo itself; slirp answers ping to 10.0.2.2.
+- Console (src/console.rs): `print!` goes to the UART and, while a telnet client is attached,
+  into `console::OUT` (16 KiB, NVT CRLF form); input merges the UART ring with `console::IN`.
+  Read input via `console::{try_read, read_byte}`, never `uart::` directly. When OUT fills,
+  `_print` runs `net::poll()` to drain it (only with interrupts on and NET/NICS not held up
+  the stack; gives up after 1 s and marks the client STALLED, then drops output).
+- Telnet (src/net/telnet.rs, port 23; verified on the board): serviced from `Net::poll`, so also during `ping`/fetch
+  loops. Character mode (WILL ECHO/SGA, refuses other options). 2 sockets: one session, the
+  other turns a second client away. `telnet_password`, `telnet=off`. Notices from the idle
+  loop use `notice!` (sets `console::REDRAW` so the line editor reprints the prompt).
+  QEMU: host 4523 -> :23 (`TELNET_PORT`); test with a python socket client (handles IAC).
 - `mkroot.sh` strips debug info from the served kernel (6.5 MB → ~220 KB); use the
   unstripped `target/i486-none/release/ankylosauros` for `addr2line`.
 - Gotcha: `M.lock().a != M.lock().b` deadlocks (the first guard lives to the end of the

@@ -118,45 +118,8 @@ pub fn try_read() -> Option<u8> {
     })
 }
 
-/// Block until a byte arrives, sleeping the CPU (`hlt`) in between.
-pub fn read_byte() -> u8 {
-    loop {
-        arch::disable_interrupts();
-        if let Some(b) = try_read() {
-            arch::enable_interrupts();
-            return b;
-        }
-        // Nothing buffered: run idle-time work (watchdog, network), then sleep until the
-        // next interrupt (UART, timer or NIC) and re-check.
-        arch::enable_interrupts();
-        crate::idle();
-        arch::disable_interrupts();
-        let pending = {
-            let rx = RX.lock();
-            rx.head != rx.tail
-        };
-        if pending {
-            continue;
-        }
-        arch::enable_interrupts_and_halt();
-    }
-}
-
-#[doc(hidden)]
-pub fn _print(args: fmt::Arguments) {
-    use fmt::Write;
-    arch::without_interrupts(|| {
-        let _ = CONSOLE.lock().write_fmt(args);
-    });
-}
-
-#[macro_export]
-macro_rules! print {
-    ($($arg:tt)*) => ($crate::drivers::uart::_print(format_args!($($arg)*)));
-}
-
-#[macro_export]
-macro_rules! println {
-    () => ($crate::print!("\n"));
-    ($($arg:tt)*) => ($crate::print!("{}\n", format_args!($($arg)*)));
+/// Bytes are waiting in the receive ring (call with interrupts disabled).
+pub fn rx_pending() -> bool {
+    let rx = RX.lock();
+    rx.head != rx.tail
 }
