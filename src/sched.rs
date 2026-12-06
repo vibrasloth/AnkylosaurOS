@@ -7,9 +7,17 @@
 //! Voluntary switches use a software interrupt (`int YIELD_VECTOR`), so there's one path.
 //!
 //! Scheduling points: every hardware IRQ (timer tick = 10 ms time slice), `yield_now`,
-//! `wait_interrupt` and `exit`. Threads that wait for "something to happen" (what used to be
-//! `sti; hlt`) block until the next hardware interrupt instead of halting the CPU; when no
-//! thread is ready the idle thread halts it.
+//! `wait_interrupt`, `sleep_*`, `WaitQueue::wait` and `exit`. When no thread is ready the
+//! idle thread halts the CPU.
+//!
+//! Blocking, from cheapest to most wakeups:
+//! - `WaitQueue::wait(timeout)`: until someone calls `wake_all` on that queue (from a thread
+//!   or an IRQ handler) or the timeout passes. For threads that wait on one known event.
+//! - `sleep_ticks` / `sleep_until`: until a tick count.
+//! - `wait_interrupt`: until the next hardware interrupt of any kind (incl. the 10 ms tick).
+//!   For polling loops that don't know what will happen next.
+//! Lost wakeups: check the condition with interrupts disabled, then block. Wakers (IRQ
+//! handlers, other threads) can't run in between on a single CPU.
 //!
 //! Locking rules with preemption:
 //! - Data touched by IRQ handlers or the scheduler: spin locks taken with interrupts disabled
@@ -29,7 +37,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use spin::Mutex;
 
 pub const YIELD_VECTOR: u32 = 0x81;
@@ -48,6 +56,8 @@ pub enum State {
     Ready,
     /// Blocked until the next hardware interrupt.
     WaitIrq,
+    /// Blocked on a wait queue and/or until a tick (`Thread::queue`, `Thread::wake_at`).
+    Sleep,
     /// Finished; its stack is freed by `reap`.
     Dead,
 }
@@ -58,6 +68,7 @@ impl State {
             State::Running => "run",
             State::Ready => "ready",
             State::WaitIrq => "wait",
+            State::Sleep => "sleep",
             State::Dead => "dead",
         }
     }
@@ -76,6 +87,11 @@ struct Thread {
     ticks: u32,
     /// Times switched to.
     runs: u32,
+    /// While sleeping: the wait queue (its address; 0 = none) and the tick to wake at.
+    queue: usize,
+    wake_at: Option<u32>,
+    /// The last sleep ended by a `wake_all` rather than the timeout.
+    woken: bool,
 }
 
 struct Sched {
@@ -152,6 +168,9 @@ pub fn init() {
             idle: false,
             ticks: 0,
             runs: 1,
+            queue: 0,
+            wake_at: None,
+            woken: false,
         });
         s.next_id = 1;
     });
@@ -228,7 +247,19 @@ fn spawn_inner(name: &str, idle: bool, f: Entry) -> Result<u32, &'static str> {
         let mut s = SCHED.lock();
         let id = s.next_id;
         s.next_id += 1;
-        s.threads.push(Thread { id, name, state: State::Ready, esp: frame_addr, slot: Some(slot), idle, ticks: 0, runs: 0 });
+        s.threads.push(Thread {
+            id,
+            name,
+            state: State::Ready,
+            esp: frame_addr,
+            slot: Some(slot),
+            idle,
+            ticks: 0,
+            runs: 0,
+            queue: 0,
+            wake_at: None,
+            woken: false,
+        });
         id
     });
     Ok(id)
@@ -302,6 +333,117 @@ pub fn wait_interrupt() {
     arch::enable_interrupts();
 }
 
+/// Block the current thread on `queue` until woken or until tick `wake_at`. Returns true if
+/// woken through the queue (or it had a wakeup pending). Returns with interrupts enabled.
+fn block(queue: Option<&WaitQueue>, wake_at: Option<u32>) -> bool {
+    if !active() {
+        // Before the scheduler runs: nothing can call wake_all for us; any interrupt will do.
+        arch::halt_until_interrupt();
+        return false;
+    }
+    arch::disable_interrupts();
+    if queue.is_some_and(|q| q.pending.swap(false, Ordering::Relaxed)) {
+        arch::enable_interrupts();
+        return true;
+    }
+    if let Some(t) = wake_at {
+        if tick_reached(pit::ticks(), t) {
+            arch::enable_interrupts();
+            return false;
+        }
+    }
+    {
+        let mut s = SCHED.lock();
+        let cur = s.current;
+        assert!(!s.threads[cur].idle, "sched: the idle thread can't sleep");
+        let t = &mut s.threads[cur];
+        t.state = State::Sleep;
+        t.queue = queue.map_or(0, WaitQueue::id);
+        t.wake_at = wake_at;
+        t.woken = false;
+    }
+    unsafe { asm!("int {v}", v = const YIELD_VECTOR) };
+    // Interrupts are still disabled here (the frame we resumed was saved by `int` above).
+    let woken = {
+        let s = SCHED.lock();
+        s.threads[s.current].woken
+    };
+    arch::enable_interrupts();
+    woken
+}
+
+/// `now` is at or past `t` (wrap-safe for differences below 2^31 ticks).
+fn tick_reached(now: u32, t: u32) -> bool {
+    now.wrapping_sub(t) as i32 >= 0
+}
+
+/// Sleep until the tick counter reaches `tick`.
+pub fn sleep_until(tick: u32) {
+    while !tick_reached(pit::ticks(), tick) {
+        block(None, Some(tick));
+    }
+}
+
+/// Sleep for `n` whole ticks (at least `n - 1` tick periods: the current one is partly gone).
+pub fn sleep_ticks(n: u32) {
+    sleep_until(pit::ticks().wrapping_add(n));
+}
+
+/// Threads blocked until some event. The event's producer makes the condition true, then
+/// calls `wake_all`; the consumer re-checks its condition after every `wait`. A `wake_all`
+/// that finds nobody waiting is remembered, and the next `wait` returns at once, so a
+/// consumer can check its condition with interrupts enabled without missing a wakeup that
+/// arrives before it blocks (the cost: an occasional spurious return).
+pub struct WaitQueue {
+    /// Times `wake_all` woke someone.
+    wakeups: AtomicU32,
+    /// A `wake_all` found no waiter; the next `wait` returns immediately.
+    pending: AtomicBool,
+}
+
+impl WaitQueue {
+    pub const fn new() -> Self {
+        Self { wakeups: AtomicU32::new(0), pending: AtomicBool::new(false) }
+    }
+
+    fn id(&self) -> usize {
+        self as *const Self as usize
+    }
+
+    /// Block until `wake_all` or until `timeout` ticks have passed (None: no timeout).
+    /// True if woken. Returns with interrupts enabled.
+    pub fn wait(&self, timeout: Option<u32>) -> bool {
+        block(Some(self), timeout.map(|t| pit::ticks().wrapping_add(t.max(1))))
+    }
+
+    /// Make every thread waiting here ready. Callable from threads and IRQ handlers, with
+    /// interrupts in any state. The woken threads run at the next scheduling point (right
+    /// after an IRQ handler returns; at the next tick or block from a thread).
+    pub fn wake_all(&self) {
+        arch::without_interrupts(|| {
+            // try_lock: only a fault inside the scheduler could hold SCHED here; never hang
+            // the fault report over a wakeup (sleepers still have their timeouts).
+            let Some(mut s) = SCHED.try_lock() else { return };
+            let id = self.id();
+            let mut any = false;
+            for t in s.threads.iter_mut().filter(|t| t.state == State::Sleep && t.queue == id) {
+                t.state = State::Ready;
+                t.woken = true;
+                any = true;
+            }
+            if any {
+                self.wakeups.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.pending.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+
+    pub fn wakeups(&self) -> u32 {
+        self.wakeups.load(Ordering::Relaxed)
+    }
+}
+
 /// End the current thread.
 pub fn exit() -> ! {
     arch::disable_interrupts();
@@ -329,9 +471,14 @@ pub fn schedule(frame: *mut TrapFrame, event: Event) -> *mut TrapFrame {
         s.threads[cur].ticks += 1;
     }
     if event != Event::Yield {
+        let now = pit::ticks();
         for t in s.threads.iter_mut() {
-            if t.state == State::WaitIrq {
-                t.state = State::Ready;
+            match t.state {
+                State::WaitIrq => t.state = State::Ready,
+                State::Sleep if event == Event::Tick && t.wake_at.is_some_and(|w| tick_reached(now, w)) => {
+                    t.state = State::Ready;
+                }
+                _ => {}
             }
         }
     }

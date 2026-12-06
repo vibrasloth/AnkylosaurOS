@@ -103,6 +103,8 @@ pub fn handle_irq() {
             }
         }
     }
+    drop(rx);
+    crate::console::INPUT.wake_all();
 }
 
 /// Next received byte, if any.

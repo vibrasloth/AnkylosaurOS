@@ -15,6 +15,25 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use spin::Mutex;
 
+/// The shell waits here for input: woken by the UART IRQ, telnet input and redraw requests.
+pub static INPUT: crate::sched::WaitQueue = crate::sched::WaitQueue::new();
+/// How long an input wait sleeps without an event, in ticks: the idle work (watchdog feed,
+/// thread reaping) runs at least this often. Well under the shortest watchdog (1 s).
+const IDLE_TICKS: u32 = 25;
+
+/// Have the line editor redraw its prompt (after background output).
+pub fn request_redraw() {
+    REDRAW.store(true, Ordering::Relaxed);
+    INPUT.wake_all();
+}
+
+/// Queue telnet input for the shell. False if the ring is full.
+pub fn push_input(b: u8) -> bool {
+    let ok = arch::without_interrupts(|| IN.lock().push(b));
+    INPUT.wake_all();
+    ok
+}
+
 pub const OUT_SIZE: usize = 16 * 1024;
 const IN_SIZE: usize = 256;
 
@@ -150,6 +169,7 @@ pub fn _print(args: fmt::Arguments) {
             if let Some(mut out) = OUT.try_lock() {
                 let _ = NetOut(&mut out).write_fmt(args);
             }
+            crate::net::WAKE.wake_all(); // the network thread sends it
         }
     });
 }
@@ -191,8 +211,9 @@ fn wait(redraw: bool) -> Option<u8> {
             arch::enable_interrupts();
             continue;
         }
-        // Sleep until the next interrupt (UART, NIC, or the 10 ms timer tick).
-        arch::enable_interrupts_and_halt();
+        // Sleep until input arrives (UART IRQ, telnet), a redraw is requested, or the idle
+        // work is due.
+        INPUT.wait(Some(IDLE_TICKS));
     }
 }
 

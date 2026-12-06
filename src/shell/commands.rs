@@ -28,7 +28,7 @@ pub static COMMANDS: &[Command] = &[
         arch::reboot()
     }),
     cmd!("ps", "", System, "threads: state, CPU time, switches, stack use", |_| ps()),
-    cmd!("thread", "spin <secs> [n] | bench [n] | overflow", System, "scheduler tests (thread alone: usage)", thread),
+    cmd!("thread", "spin <secs> [n] | bench [n] | wake [n] | sleep <ms> | overflow", System, "scheduler tests (thread alone: usage)", thread),
     cmd!("mem", "", Memory, "memory map, frames, paging, heap", |_| mem()),
     cmd!("heaptest", "", Memory, "exercise the heap allocator", |_| heaptest()),
     cmd!("sc520", "", Hardware, "chip info, reset cause, interrupt routing", |_| sc520_info()),
@@ -818,12 +818,17 @@ fn ps() {
             t.stack.1 / 1024
         );
     }
+    println!(
+        "wakeups: console input {}, network {}",
+        crate::console::INPUT.wakeups(),
+        crate::net::WAKE.wakeups()
+    );
 }
 
 /// Print a line from a background thread, then have the shell redraw its prompt.
 fn bg_println(args: core::fmt::Arguments) {
     println!("\n{}", args);
-    crate::console::REDRAW.store(true, core::sync::atomic::Ordering::Relaxed);
+    crate::console::request_redraw();
 }
 
 fn thread(args: &mut Args) {
@@ -878,6 +883,52 @@ fn thread(args: &mut Args) {
                 ms * 1_000_000 / switches.max(1)
             );
         }
+        Some("wake") => {
+            // Ping-pong through two wait queues: each round trip is two wakeups + two blocks.
+            use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+            static PING: sched::WaitQueue = sched::WaitQueue::new();
+            static PONG: sched::WaitQueue = sched::WaitQueue::new();
+            static TURN: AtomicU32 = AtomicU32::new(0); // odd: pong's move, even: ours
+            let n = args.next().and_then(parse_num).unwrap_or(5000).max(1);
+            TURN.store(0, Relaxed);
+            if let Err(e) = sched::spawn("pong", move || {
+                for i in 1..=n {
+                    while TURN.load(Relaxed) != 2 * i - 1 {
+                        PING.wait(Some(pit::TICK_HZ));
+                    }
+                    TURN.store(2 * i, Relaxed);
+                    PONG.wake_all();
+                }
+            }) {
+                return println!("thread: {}", e);
+            }
+            let start = pit::uptime_ms();
+            let mut timeouts = 0;
+            for i in 1..=n {
+                TURN.store(2 * i - 1, Relaxed);
+                PING.wake_all();
+                while TURN.load(Relaxed) != 2 * i {
+                    if !PONG.wait(Some(pit::TICK_HZ)) {
+                        timeouts += 1;
+                    }
+                }
+            }
+            let ms = (pit::uptime_ms() - start).max(1);
+            println!(
+                "{} round trips in {} ms: {} ns each (2 wakeups + 2 blocks), {} timeouts (want 0)",
+                n,
+                ms,
+                ms * 1_000_000 / n as u64,
+                timeouts
+            );
+        }
+        Some("sleep") => {
+            let ms = args.next().and_then(parse_num).unwrap_or(1000);
+            let t0 = pit::ticks();
+            pit::sleep_ms(ms);
+            let ticks = pit::ticks().wrapping_sub(t0);
+            println!("slept {} ticks ({} ms) for {} ms requested", ticks, ticks * 1000 / pit::TICK_HZ, ms);
+        }
         Some("overflow") => {
             match sched::spawn("overflow", || {
                 bg_println(format_args!("overflow: recursing on a {} KiB thread stack...", sched::STACK_SIZE / 1024));
@@ -891,6 +942,8 @@ fn thread(args: &mut Args) {
         _ => {
             println!("thread spin <secs> [n]  n busy threads for secs (the shell stays responsive)");
             println!("thread bench [n]        context switch cost (2 threads yielding n times each)");
+            println!("thread wake [n]         wait queue round trips between 2 threads");
+            println!("thread sleep <ms>       sleep and report the ticks it took");
             println!("thread overflow         stack overflow in a thread (fatal: the system halts)");
         }
     }

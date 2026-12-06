@@ -64,9 +64,19 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Preemptive round robin, single CPU, ring 0, one address space. `isr_common` calls
   `isr_dispatch(*mut TrapFrame) -> *mut TrapFrame`; returning another thread's saved frame IS
   the context switch. `sched::schedule` runs after every hardware IRQ (timer = 10 ms slice)
-  and on `int 0x81` (`yield_now`, `wait_interrupt`, `exit`). No FPU state (soft-float).
+  and on `int 0x81` (`yield_now`, blocking, `exit`). No FPU state (soft-float).
 - Thread 0 = "main" (boot stack, runs the shell); an idle thread does the only real `sti; hlt`
-  (`arch::halt_until_interrupt`). `WaitIrq` threads all wake on any hardware interrupt.
+  (`arch::halt_until_interrupt`). Blocking: `sched::WaitQueue` (`wait(timeout_ticks)`,
+  `wake_all` from threads or IRQ handlers; a wake with no sleeper is remembered so the next
+  `wait` returns at once: no lost wakeups, occasional spurious ones, so re-check),
+  `sched::sleep_ticks/sleep_until` (also `pit::sleep_ms`), and `wait_interrupt`
+  (`arch::enable_interrupts_and_halt`, State `WaitIrq`: any hardware IRQ incl. the tick) for
+  polling loops (`ping`, fetch, console drain). Queues: `console::INPUT` (UART IRQ,
+  `console::push_input`, `console::request_redraw`; the shell sleeps <= 250 ms for idle work)
+  and `net::WAKE` (NIC IRQ, console output while telnet is attached; the net thread sleeps
+  until smoltcp's `poll_delay`, at most 1 s). Idle QEMU: ~4 switches/s for main, ~1 for net.
+  Verified on the board: `thread wake 5000` = 16 us per round trip (2 wakeups + 2 blocks), 0
+  timeouts; `thread sleep 1000` = 101 ticks.
 - `sched::spawn(name, closure)`: 32 KiB stack at `0xE0000000 + slot * 64 KiB` (64 slots), 32
   KiB unmapped guard below; stacks are pre-filled so `ps` shows the high-water mark. Finished
   threads are reaped (stack unmapped, frames freed) from `spawn`/`ps`, never from an IRQ.
@@ -79,7 +89,10 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   30 2` with the watchdog on (shell stays responsive, no reset).
 - Threads: 0 main (shell), 1 idle, 2 net (`net_thread` in main.rs, spawned after `net::init`).
   Verified on the board: HTTP and inbound ping answer while the shell runs `stress cpu 10`.
-- `thread spin|bench|overflow` exercise it; `ps` lists threads. Not yet: per-session shells, sleeping on events/timeouts instead of waking every tick, priorities.
+- `thread spin|bench|wake|sleep|overflow` exercise it; `ps` lists threads and queue wakeup
+  counts. Not yet: per-session shells, priorities.
+- Measured in QEMU: telnet keystroke to echo transmit ~0.1 ms in the kernel. The ~10 ms a
+  client sees is slirp delivering the packet (the old tick-driven code measured the same).
 
 ## SC520 (src/drivers/sc520.rs)
 - Sources: NetBSD `sys/arch/i386/pci/elan520reg.h`, FreeBSD `sys/i386/i386/elan-mmcr.c` +
@@ -89,8 +102,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Error LED = PIO9 (PIOSET/PIOCLR 0x0200). Free pins on the net4501: PIO 5-8, 11, 12, 21, 22;
   `set_direction`/`set_level` refuse anything else.
 - Watchdog: every WDTMRCTL write needs keys 0x3333,0xCCCC; feed = 0xAAAA,0x5555; clear GPECHO
-  around writes (silicon bug). Fed from `crate::idle()` (the shell's input wait, woken every
-  tick), so a wedged shell or scheduler gets reset; busy *threads* don't starve it.
+  around writes (silicon bug). Fed from `crate::idle()` (the shell's input wait, at least every
+  250 ms), so a wedged shell or scheduler gets reset; busy *threads* don't starve it.
 - RESSTA is read+cleared at boot (reset cause); verified: watchdog bit survives to the next boot. RESCFG bit 0 = software reset (`arch::reboot`), verified; it leaves RESSTA at 0, as does power-on.
   A triple fault (`crash triple`) is recorded as CPU shutdown (verified), so any reset that
   shows `[none recorded]` without a `reboot` was not a kernel crash or the watchdog.
@@ -124,8 +137,9 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   sets `nic::PENDING`; descriptor work happens in `Nic::receive/transmit` from normal
   context. All RAP+RDP/BDP pairs run with interrupts disabled.
 - The network thread (`net_thread`, main.rs) runs `net::poll()` and `nic::idle_poll` (driver
-  housekeeping, drains RX on NICs the stack doesn't own), then waits for the next interrupt;
-  the tick wakes it too, so a lost NIC interrupt costs at most 10 ms. `net::owned_nic()` is a
+  housekeeping, drains RX on NICs the stack doesn't own), then sleeps on `net::WAKE` (NIC IRQ,
+  telnet output) until smoltcp's next timer, at most 1 s; while a command holds NET it polls
+  the drivers every tick. `net::owned_nic()` is a
   static, not read through NET: a command holding NET mustn't make eth0 look unowned (the
   thread would then drain and drop the stack's frames; that broke downloads once).
 - QEMU emulates the Am79C970A (chip id 0x2621) via the pcnet driver.
@@ -196,8 +210,9 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   Add IRQ handlers to the match there and `pic::unmask(irq)` in the driver's init. PIC remapped
   to vectors 0x20–0x2F. Interrupt gates clear IF on entry; no nested interrupts.
 - Data shared with IRQ handlers: a `spin::Mutex` locked only with interrupts disabled
-  (`arch::without_interrupts`). Wait with `arch::enable_interrupts_and_halt()`: blocks only
-  the current thread until the next interrupt (check the condition with interrupts off first).
+  (`arch::without_interrupts`). Wait on a `sched::WaitQueue` the IRQ handler wakes, or for
+  polling loops `arch::enable_interrupts_and_halt()` (blocks only the current thread until the
+  next interrupt; check the condition with interrupts off first).
 - Keep dependencies minimal and `no_std` (currently `spin`; `smoltcp` planned for networking).
 - Shell: add commands to the `COMMANDS` table in `src/shell/commands.rs` (`cmd!` macro: name,
   usage, group, help, `fn(&mut Args)`). `help` and tab completion come from the table. Parse

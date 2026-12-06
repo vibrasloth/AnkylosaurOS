@@ -22,10 +22,10 @@ use alloc::vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use alloc::vec::Vec;
 use device::NicPhy;
-use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
+use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::socket::{dhcpv4, icmp};
-use smoltcp::time::Instant;
+use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{
     EthernetAddress, HardwareAddress, Icmpv4Packet, Icmpv4Repr, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr,
 };
@@ -67,20 +67,27 @@ pub fn parse_cidr(s: &str) -> Option<Ipv4Cidr> {
 }
 
 impl Net {
-    /// Run the interface against the NIC once (ingress + egress + timers).
-    fn poll_iface(&mut self) {
+    /// Run the interface against the NIC once (ingress + egress + timers). True if a
+    /// socket's state may have changed.
+    fn poll_iface(&mut self) -> bool {
         let mut nics = nic::NICS.lock();
         let mut phy = NicPhy { nic: &mut nics[self.nic] };
-        self.iface.poll(now(), &mut phy, &mut self.sockets);
+        self.iface.poll(now(), &mut phy, &mut self.sockets) == PollResult::SocketStateChanged
     }
 
-    /// One full round: packets in, socket services (DHCP, HTTP), packets out.
-    fn poll(&mut self) {
+    /// One full round: packets in, socket services (DHCP, HTTP, telnet), packets out.
+    /// Returns how soon the stack wants to be polled again (None: only on new packets).
+    fn poll(&mut self) -> Option<Duration> {
         self.poll_iface();
         self.service_dhcp();
         self.http.service(&mut self.sockets);
         self.telnet.service(&mut self.sockets);
-        self.poll_iface(); // send whatever the services queued
+        // Send whatever the services queued. If that also took in packets that changed a
+        // socket, the services haven't seen it yet: ask to run again right away.
+        if self.poll_iface() {
+            return Some(Duration::ZERO);
+        }
+        self.iface.poll_delay(now(), &self.sockets)
     }
 
     fn service_dhcp(&mut self) {
@@ -266,15 +273,26 @@ pub fn init() -> bool {
     true
 }
 
-/// Called by the network thread. False if the stack is down or busy (another poller holds it).
-pub fn poll() -> bool {
+/// The network thread sleeps here: woken by NIC interrupts and by console output for the
+/// telnet client.
+pub static WAKE: crate::sched::WaitQueue = crate::sched::WaitQueue::new();
+
+/// Result of one `poll`.
+pub enum Polled {
+    /// The stack ran; it wants to run again within this many ms (None: only on packets).
+    Ran(Option<u64>),
+    /// Another poller holds the stack (a command like `ping`), or it's down.
+    Busy,
+}
+
+/// Run the stack once (network thread, console drain).
+pub fn poll() -> Polled {
     if let Some(mut guard) = NET.try_lock() {
         if let Some(net) = guard.as_mut() {
-            net.poll();
-            return true;
+            return Polled::Ran(net.poll().map(|d| d.total_millis()));
         }
     }
-    false
+    Polled::Busy
 }
 
 /// NIC index owned by the stack (the network thread drains the others). Kept outside NET:

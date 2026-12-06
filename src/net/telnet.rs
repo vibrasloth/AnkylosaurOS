@@ -7,7 +7,7 @@
 //! setting (sent in clear text: this is for a trusted LAN). `telnet=off` disables the server.
 //! TCP keep-alive drops a client that vanished without closing, so the console isn't held.
 
-use crate::console::{self, ATTACHED, DETACH, DROPPED, IN, OUT, REDRAW, STALLED};
+use crate::console::{self, ATTACHED, DETACH, DROPPED, IN, OUT, STALLED};
 use crate::{arch, println};
 use alloc::format;
 use alloc::string::String;
@@ -25,7 +25,7 @@ pub const PORT: u16 = 23;
 macro_rules! notice {
     ($($arg:tt)*) => {{
         println!($($arg)*);
-        REDRAW.store(true, Ordering::Relaxed);
+        console::request_redraw();
     }};
 }
 /// Two sockets: one session plus one to accept (and turn away) a second client, or to take
@@ -213,7 +213,7 @@ impl Server {
                 if let Some(data) = c.parse_byte(b) {
                     match c.phase {
                         Phase::Attached => {
-                            arch::without_interrupts(|| IN.lock().push(data));
+                            console::push_input(data);
                         }
                         Phase::Password { tries } => match data {
                             b'\r' | b'\n' => {
@@ -318,7 +318,7 @@ impl Server {
         // Announce on the serial side before mirroring starts, then mirror.
         notice!("\ntelnet: {} attached to the console", who);
         ATTACHED.store(true, Ordering::Relaxed);
-        REDRAW.store(true, Ordering::Relaxed);
+        console::request_redraw();
     }
 }
 

@@ -197,6 +197,7 @@ fn handle_irq(irq: u8) {
         }
         if status.work {
             PENDING.store(true, Ordering::Relaxed);
+            crate::net::WAKE.wake_all();
         }
     }
 }

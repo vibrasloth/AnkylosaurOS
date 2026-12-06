@@ -146,15 +146,26 @@ pub fn idle() {
 }
 
 /// The network thread: runs the stack (DHCP, TCP services, telnet) and drains the NICs it
-/// doesn't own, then sleeps until the next interrupt (a NIC IRQ, or the 10 ms tick).
-/// Commands that drive the stack themselves (`ping`, `install`) hold the NET lock meanwhile;
-/// this thread then just skips its turn.
+/// doesn't own, then sleeps until a NIC interrupt, console output for telnet, or the stack's
+/// next timer (TCP retransmit, DHCP renew...), at most a second (driver housekeeping: link
+/// checks). Commands that drive the stack themselves (`ping`, `install`) hold the NET lock
+/// meanwhile; this thread then only does the driver work, every tick.
 fn net_thread() {
+    const MAX_SLEEP_MS: u64 = 1000;
     loop {
         let owned = net::owned_nic();
-        net::poll();
+        let polled = net::poll();
         drivers::nic::idle_poll(owned);
-        arch::enable_interrupts_and_halt();
+        let ms = match polled {
+            net::Polled::Ran(delay) => delay.unwrap_or(MAX_SLEEP_MS).min(MAX_SLEEP_MS),
+            net::Polled::Busy => 0,
+        };
+        if ms == 0 && matches!(polled, net::Polled::Ran(_)) {
+            sched::yield_now(); // more work right away, but let others run
+            continue;
+        }
+        let ticks = (ms as u32 * arch::pit::TICK_HZ).div_ceil(1000).max(1);
+        net::WAKE.wait(Some(ticks));
     }
 }
 

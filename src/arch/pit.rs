@@ -42,11 +42,8 @@ pub fn ticks() -> u32 {
 /// Sleep for at least `ms` milliseconds (rounded up to whole ticks). Needs interrupts on.
 pub fn sleep_ms(ms: u32) {
     let ticks = (ms * TICK_HZ).div_ceil(1000).max(1);
-    let start = self::ticks();
     // +1: the current tick may be about to end.
-    while self::ticks().wrapping_sub(start) <= ticks {
-        super::enable_interrupts_and_halt();
-    }
+    crate::sched::sleep_ticks(ticks + 1);
 }
 
 pub fn uptime_ms() -> u64 {
