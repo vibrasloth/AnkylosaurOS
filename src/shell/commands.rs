@@ -4,6 +4,7 @@ use super::{Args, COMMANDS_HELP_WIDTH, Command, Group, parse_ip, parse_num};
 use crate::arch::{self, pit, port};
 use crate::drivers::{ata, nic as netdev, pci, sc520};
 use crate::mm::{self, frame, heap, paging};
+use crate::sync::Exclusive;
 use crate::{multiboot, print, println};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::arch::asm;
@@ -12,6 +13,20 @@ macro_rules! cmd {
     ($name:literal, $usage:literal, $group:ident, $help:literal, $run:expr) => {
         Command { name: $name, usage: $usage, help: $help, group: Group::$group, run: $run }
     };
+}
+
+/// `install` and `stress mem` each borrow nearly all free frames: one at a time.
+static BIG_MEMORY: Exclusive = Exclusive::new();
+/// `thread bench|wake` use static state.
+static THREAD_TEST: Exclusive = Exclusive::new();
+
+/// Claim `e` or say why not.
+fn claim<'a>(e: &'a Exclusive, what: &str) -> Option<crate::sync::ExclusiveGuard<'a>> {
+    let g = e.try_claim();
+    if g.is_none() {
+        println!("{}: already running in another session", what);
+    }
+    g
 }
 
 pub static COMMANDS: &[Command] = &[
@@ -45,11 +60,12 @@ pub static COMMANDS: &[Command] = &[
             println!("{}", l);
         }
     }),
-    cmd!("logout", "", Network, "end the telnet session (the network console)", |_| {
+    cmd!("logout", "", Network, "end this telnet session", |_| {
         if !crate::net::telnet::request_logout() {
-            println!("no telnet session");
+            println!("this is the serial console (logout is for telnet sessions)");
         }
     }),
+    cmd!("who", "", Network, "shells: COM1 and telnet sessions", |_| who()),
     cmd!("ping", "<ip> [count]", Network, "ICMP echo (Ctrl-C stops)", ping),
     cmd!("arping", "<ethN> <ip> [src-ip]", Network, "send an ARP request, wait for the reply", arping),
     cmd!("disk", "", Storage, "ATA/CF drives: model, serial, size", |_| disk()),
@@ -796,6 +812,7 @@ fn install(args: &mut Args) {
             _ => url = Some(a),
         }
     }
+    let Some(_g) = claim(&BIG_MEMORY, "install (or stress mem)") else { return };
     crate::install::run(url, yes);
 }
 
@@ -805,12 +822,13 @@ fn install(args: &mut Args) {
 // ---- threads -----------------------------------------------------------------------------
 
 fn ps() {
-    println!("  ID NAME         STATE   CPU ms  SWITCHES  STACK used/size");
+    println!("  ID NAME         TTY  STATE   CPU ms  SWITCHES  STACK used/size");
     for t in crate::sched::threads() {
         println!(
-            "{:>4} {:<12} {:<5} {:>8} {:>9}  {:>5} / {} KiB",
+            "{:>4} {:<12} {:>3}  {:<5} {:>8} {:>9}  {:>5} / {} KiB",
             t.id,
             t.name,
+            t.tty,
             t.state.name(),
             t.cpu_ms,
             t.runs,
@@ -818,17 +836,26 @@ fn ps() {
             t.stack.1 / 1024
         );
     }
-    println!(
-        "wakeups: console input {}, network {}",
-        crate::console::INPUT.wakeups(),
-        crate::net::WAKE.wakeups()
-    );
+    print!("wakeups:");
+    for i in 0..crate::console::TTYS {
+        print!(" tty{} {},", i, crate::console::tty(i).input.wakeups());
+    }
+    println!(" network {}", crate::net::WAKE.wakeups());
+}
+
+fn who() {
+    let me = crate::console::current();
+    let mark = |t: usize| if t == me { "  <- you" } else { "" };
+    println!("tty0  COM1 @ {} baud{}", crate::drivers::uart::BAUD, mark(0));
+    for (t, remote) in crate::net::telnet_sessions() {
+        println!("tty{}  telnet from {}{}", t, remote, mark(t));
+    }
 }
 
 /// Print a line from a background thread, then have the shell redraw its prompt.
 fn bg_println(args: core::fmt::Arguments) {
     println!("\n{}", args);
-    crate::console::request_redraw();
+    crate::console::request_redraw(crate::console::current());
 }
 
 fn thread(args: &mut Args) {
@@ -856,6 +883,7 @@ fn thread(args: &mut Args) {
             }
         }
         Some("bench") => {
+            let Some(_g) = claim(&THREAD_TEST, "thread bench/wake") else { return };
             // Two threads yielding to each other: each yield is one switch.
             let n = args.next().and_then(parse_num).unwrap_or(20000);
             static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -884,6 +912,7 @@ fn thread(args: &mut Args) {
             );
         }
         Some("wake") => {
+            let Some(_g) = claim(&THREAD_TEST, "thread bench/wake") else { return };
             // Ping-pong through two wait queues: each round trip is two wakeups + two blocks.
             use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
             static PING: sched::WaitQueue = sched::WaitQueue::new();
@@ -1019,6 +1048,7 @@ fn stress(args: &mut Args) {
 /// a pattern to all of them, then reads it back. Patterns: each word's own address (catches
 /// address lines that alias), its complement, and alternating bits. Reports bad addresses.
 fn stress_mem(passes: u32, down: bool) {
+    let Some(_g) = claim(&BIG_MEMORY, "stress mem (or install)") else { return };
     const RESERVE: usize = 256; // 1 MiB of frames left for everything else
     const PATTERNS: [&str; 4] = ["address", "~address", "0x55555555", "0xaaaaaaaa"];
     fn value(pattern: usize, addr: u32) -> u32 {

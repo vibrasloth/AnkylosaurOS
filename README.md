@@ -37,10 +37,14 @@ In QEMU, `cargo qemu` forwards host port 4501 to the guest's web server:
 
 ### Network console (telnet)
 
-`telnet <board-ip>` (port 23) attaches to the same shell as the serial console: both ends see
-all output and either can type. One client at a time (a second one is told the console is in
-use); `logout` ends the session, and a client that vanishes is dropped after ~2 minutes (TCP
-keep-alive). Settings (cmdline or `ANKYLO.CFG`):
+`telnet <board-ip>` (port 23) gives each client its own shell (`ankylo:tty1>`), running next to
+the serial one: up to two sessions at once (a third client is told they're all in use), each with
+its own history; output of background threads goes to the session that started them. Kernel
+messages (DHCP, sessions logging in and out) appear on the serial console only. `who` lists the
+shells, `ps` shows each thread's tty. `logout` ends a session; closing the client also does
+(a running command is stopped as with Ctrl-C), and a client that vanishes is dropped after ~2
+minutes (TCP keep-alive). `install` and `stress mem` run in one session at a time. Settings
+(cmdline or `ANKYLO.CFG`):
 
 ```
 telnet_password=something   # asked before attaching; clear text, trusted LAN only
@@ -48,8 +52,7 @@ telnet=off                  # no server at all
 ```
 
 Without a password anyone on the LAN gets the full shell (`poke`, `install`, `reboot`...).
-Ctrl-C reaches commands that poll the network (`ping`, `install` download, `stress net`);
-`stress cpu|mem` only see Ctrl-C from the serial side. A fatal fault is only reported on serial.
+A fatal fault (even one caused from a session) is only reported on serial.
 In QEMU: `telnet 127.0.0.1 4523` (`TELNET_PORT=...`).
 
 ## Booting from the CF card
@@ -164,5 +167,5 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
 7. ✅ Networking via smoltcp: DHCP/static, ping both ways, HTTP status page with LED control
 8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ANKYLO.CFG, bootable CF image (verified on the board)
 9. ✅ `install`: update the CF card over the network (HTTP download, ATA writes, verify), verified on the board: 15.6 MiB in 3.2 s (~4.9 MB/s), compare + write + verify in 18 s
-10. ✅ Network console: telnet on port 23 sharing the shell with COM1, optional password (verified on the board)
-11. 🚧 Kernel threads: preemptive round-robin scheduler, `ps`, `thread spin|bench|overflow`; verified on the board (~4 µs per yield/switch, busy threads with the watchdog on). network thread (verified on the board: web page and inbound ping answer during `stress cpu`), wait queues and timed sleep (idle threads no longer wake every tick; `thread wake|sleep`; verified on the board: ~16 µs per wake round trip, sleeps exact to the tick). Next: a shell per telnet session
+10. ✅ Network console: telnet on port 23, optional password (verified on the board)
+11. 🚧 Kernel threads: preemptive round-robin scheduler, `ps`, `thread spin|bench|overflow`; verified on the board (~4 µs per yield/switch, busy threads with the watchdog on). network thread (verified on the board: web page and inbound ping answer during `stress cpu`), wait queues and timed sleep (idle threads no longer wake every tick; `thread wake|sleep`; verified on the board: ~16 µs per wake round trip, sleeps exact to the tick). A shell per telnet session (ttys, `who`; verified on the board). Next: priorities? killing a faulting thread instead of halting?

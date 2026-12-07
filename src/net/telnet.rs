@@ -1,14 +1,19 @@
-//! Network console: a telnet server on port 23 that attaches to the kernel console
-//! (console.rs). One client at a time shares the shell with COM1; a second connection is
-//! told who has it and closed.
+//! Network console: a telnet server on port 23. Every client gets its own tty (console.rs)
+//! and shell thread, up to `console::TTYS - 1` at once; one more connection is accepted only
+//! to be told that all sessions are in use. COM1 keeps its own shell and gets the kernel log.
 //!
 //! Character mode: we say WILL ECHO + WILL SGA (the line editor echoes, keys go through one
 //! at a time) and refuse every other option. Optional password from the `telnet_password`
 //! setting (sent in clear text: this is for a trusted LAN). `telnet=off` disables the server.
-//! TCP keep-alive drops a client that vanished without closing, so the console isn't held.
+//! TCP keep-alive drops a client that vanished without closing, so its tty is freed.
+//!
+//! Ending a session: the client closes (or times out) -> the tty is hung up and the shell
+//! thread returns at its next read (a running command finishes first; Ctrl-C checks see the
+//! hangup as Ctrl-C). `logout` -> the shell hangs up its own tty; we send what's left of its
+//! output, then close. A tty is reused once both the connection and its shell are gone.
 
-use crate::console::{self, ATTACHED, DETACH, DROPPED, IN, OUT, STALLED};
-use crate::{arch, println};
+use crate::console::{self, TTYS};
+use crate::{arch, logln, sched};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -20,17 +25,9 @@ use smoltcp::time::Duration;
 
 pub const PORT: u16 = 23;
 
-/// A console notice from the network thread: print it, then have the line editor redraw the
-/// prompt and whatever was being typed below it.
-macro_rules! notice {
-    ($($arg:tt)*) => {{
-        println!($($arg)*);
-        console::request_redraw();
-    }};
-}
-/// Two sockets: one session plus one to accept (and turn away) a second client, or to take
-/// the next connection while the previous one sits in TIME-WAIT.
-const SOCKETS: usize = 2;
+/// One socket per network tty, plus one to turn away an extra client (or to take the next
+/// connection while an old one sits in TIME-WAIT).
+const SOCKETS: usize = TTYS;
 const MAX_PASSWORD_TRIES: u8 = 3;
 
 const IAC: u8 = 255;
@@ -67,9 +64,13 @@ struct Conn {
     handle: SocketHandle,
     phase: Phase,
     parse: Parse,
-    /// Protocol replies and messages for this client only (not console output).
+    /// Protocol replies and messages for this client only (not shell output).
     reply: Vec<u8>,
     password: String,
+    /// The tty this connection feeds and drains (from attach until the socket is closed).
+    tty: Option<usize>,
+    /// Remote endpoint, for messages and `who`.
+    who: String,
 }
 
 pub struct Server {
@@ -97,6 +98,8 @@ impl Server {
                     parse: Parse::Data,
                     reply: Vec::new(),
                     password: String::new(),
+                    tty: None,
+                    who: String::new(),
                 }
             })
             .collect();
@@ -107,60 +110,83 @@ impl Server {
         self.password.is_some()
     }
 
-    /// Socket of the attached session, if any.
-    fn session(&self) -> Option<usize> {
-        self.conns.iter().position(|c| c.phase == Phase::Attached)
+    /// (tty, remote endpoint) of every attached session, for `who`.
+    pub fn attached(&self) -> Vec<(usize, String)> {
+        self.conns
+            .iter()
+            .filter(|c| c.phase == Phase::Attached)
+            .filter_map(|c| c.tty.map(|t| (t, c.who.clone())))
+            .collect()
     }
 
-    /// Output for the attached client has been handed to TCP and acknowledged.
+    /// All output for network ttys has been handed to TCP and acknowledged.
     pub fn flushed(&self, sockets: &SocketSet<'static>) -> bool {
-        match self.session() {
+        self.conns.iter().all(|c| match c.tty {
             None => true,
-            Some(i) => {
-                arch::without_interrupts(|| OUT.lock().len()) == 0
-                    && sockets.get::<tcp::Socket>(self.conns[i].handle).send_queue() == 0
+            Some(t) => {
+                arch::without_interrupts(|| console::tty(t).out.lock().len()) == 0
+                    && sockets.get::<tcp::Socket>(c.handle).send_queue() == 0
             }
-        }
+        })
     }
 
     pub fn service(&mut self, sockets: &mut SocketSet<'static>) {
         if !self.enabled {
             return;
         }
-        if DETACH.swap(false, Ordering::Relaxed) {
-            if let Some(i) = self.session() {
-                let c = &mut self.conns[i];
-                notice!("\ntelnet: session closed by logout");
-                c.reply.extend_from_slice(b"\r\n[logged out]\r\n");
-                self.detach(i);
-                self.conns[i].phase = Phase::Closing;
-            }
-        }
         for i in 0..self.conns.len() {
             self.service_one(i, sockets);
         }
     }
 
-    fn detach(&mut self, i: usize) {
-        if self.conns[i].phase == Phase::Attached {
-            ATTACHED.store(false, Ordering::Relaxed);
-            arch::without_interrupts(|| {
-                OUT.lock().clear();
-                IN.lock().clear();
-            });
+    /// Stop using the connection's tty: hang it up (its shell exits) and let it be reused.
+    fn release(&mut self, i: usize) {
+        if let Some(t) = self.conns[i].tty.take() {
+            let tty = console::tty(t);
+            tty.hang_up();
+            tty.open.store(false, Ordering::Release);
         }
     }
 
+    /// Give connection `i` a tty and start a shell on it. False if none is free.
+    fn attach(&mut self, i: usize) -> bool {
+        let Some(t) = (1..TTYS).find(|&t| console::tty(t).is_free()) else { return false };
+        let tty = console::tty(t);
+        tty.reset();
+        tty.open.store(true, Ordering::Release);
+        tty.shell.store(true, Ordering::Release);
+        let name = format!("tty{}", t);
+        if let Err(e) = sched::spawn_on(t, &name, move || crate::shell::session(t)) {
+            tty.shell.store(false, Ordering::Release);
+            tty.open.store(false, Ordering::Release);
+            logln!("telnet: can't start a shell for {}: {}", self.conns[i].who, e);
+            return false;
+        }
+        self.sessions += 1;
+        self.conns[i].tty = Some(t);
+        self.conns[i].phase = Phase::Attached;
+        logln!("telnet: {} logged in on tty{}", self.conns[i].who, t);
+        true
+    }
+
+    fn refuse(&mut self, i: usize) {
+        let c = &mut self.conns[i];
+        c.reply.extend_from_slice(
+            format!("AnkylosaurOS: all {} network sessions are in use, try again later.\r\n", TTYS - 1).as_bytes(),
+        );
+        c.phase = Phase::Closing;
+        logln!("telnet: refused {} (all sessions in use)", c.who);
+    }
+
     fn service_one(&mut self, i: usize, sockets: &mut SocketSet<'static>) {
-        let busy = self.session().filter(|&s| s != i);
         let password = self.password.clone();
         let sock = sockets.get_mut::<tcp::Socket>(self.conns[i].handle);
 
         if !sock.is_open() {
             if self.conns[i].phase == Phase::Attached {
-                notice!("\ntelnet: session ended");
+                logln!("telnet: {} on tty{}: connection lost", self.conns[i].who, self.conns[i].tty.unwrap_or(0));
             }
-            self.detach(i);
+            self.release(i);
             let c = &mut self.conns[i];
             c.phase = Phase::Idle;
             c.parse = Parse::Data;
@@ -170,109 +196,110 @@ impl Server {
             return;
         }
 
-        let remote = sock.remote_endpoint();
-        let c = &mut self.conns[i];
-
         // A new connection is established: greet it.
-        if c.phase == Phase::Idle && sock.may_send() {
-            let who = remote.map_or(String::from("?"), |e| format!("{}", e));
-            if busy.is_some() {
-                c.reply.extend_from_slice(b"AnkylosaurOS: the network console is in use, try again later.\r\n");
-                c.phase = Phase::Closing;
-                notice!("\ntelnet: refused {} (console in use)", who);
+        if self.conns[i].phase == Phase::Idle && sock.may_send() {
+            self.conns[i].who = sock.remote_endpoint().map_or(String::from("?"), |e| format!("{}", e));
+            if !(1..TTYS).any(|t| console::tty(t).is_free()) {
+                self.refuse(i);
             } else {
+                let c = &mut self.conns[i];
                 c.reply.extend_from_slice(&[IAC, WILL, OPT_ECHO, IAC, WILL, OPT_SGA, IAC, DO, OPT_SGA]);
                 c.reply.extend_from_slice(
-                    format!(
-                        "AnkylosaurOS {} on a Soekris net4501 (console shared with COM1; 'logout' ends the session)\r\n",
-                        env!("CARGO_PKG_VERSION")
-                    )
-                    .as_bytes(),
+                    format!("AnkylosaurOS {} on a Soekris net4501 ('logout' ends the session)\r\n", env!("CARGO_PKG_VERSION"))
+                        .as_bytes(),
                 );
                 if password.is_some() {
                     c.reply.extend_from_slice(b"password: ");
                     c.phase = Phase::Password { tries: 0 };
-                } else {
-                    c.phase = Phase::Attached;
+                } else if !self.attach(i) {
+                    self.refuse(i);
                 }
-            }
-            if c.phase == Phase::Attached {
-                self.attach(&who);
             }
         }
 
-        let c = &mut self.conns[i];
-
-        // Input. While attached, only take what fits in the console's input ring; the rest
-        // waits in the socket (TCP flow control).
+        // Input. While attached, only take what fits in the tty's input ring; the rest waits
+        // in the socket (TCP flow control).
+        let sock = sockets.get_mut::<tcp::Socket>(self.conns[i].handle);
         if sock.can_recv() {
-            let room = if c.phase == Phase::Attached { arch::without_interrupts(|| IN.lock().free()) } else { 64 };
+            let room = match (self.conns[i].phase, self.conns[i].tty) {
+                (Phase::Attached, Some(t)) => arch::without_interrupts(|| console::tty(t).inp.lock().free()),
+                _ => 64,
+            };
             let mut bytes = [0u8; 64];
             let n = sock.recv_slice(&mut bytes[..room.min(64)]).unwrap_or(0);
+            let mut login = false;
             for &b in &bytes[..n] {
-                if let Some(data) = c.parse_byte(b) {
-                    match c.phase {
-                        Phase::Attached => {
-                            console::push_input(data);
+                let c = &mut self.conns[i];
+                let Some(data) = c.parse_byte(b) else { continue };
+                match c.phase {
+                    Phase::Attached => {
+                        if let Some(t) = c.tty {
+                            console::tty(t).push_input(data);
                         }
-                        Phase::Password { tries } => match data {
-                            b'\r' | b'\n' => {
-                                if c.password.is_empty() && data == b'\n' {
-                                    continue; // the LF of a CR LF
-                                }
-                                if busy.is_some() {
-                                    c.password.clear();
-                                    c.reply.extend_from_slice(b"\r\nthe network console is in use, try again later.\r\n");
-                                    c.phase = Phase::Closing;
-                                } else if Some(&c.password) == password.as_ref() {
-                                    c.password.clear();
-                                    c.reply.extend_from_slice(b"\r\n");
-                                    c.phase = Phase::Attached;
-                                } else {
-                                    c.password.clear();
-                                    let tries = tries + 1;
-                                    if tries >= MAX_PASSWORD_TRIES {
-                                        c.reply.extend_from_slice(b"\r\nlogin incorrect\r\n");
-                                        c.phase = Phase::Closing;
-                                        let who = remote.map_or(String::from("?"), |e| format!("{}", e));
-                                        notice!("\ntelnet: {} gave a wrong password {} times", who, tries);
-                                    } else {
-                                        c.reply.extend_from_slice(b"\r\nlogin incorrect\r\npassword: ");
-                                        c.phase = Phase::Password { tries };
-                                    }
-                                }
-                            }
-                            0x03 | 0x04 => {
-                                c.reply.extend_from_slice(b"\r\n");
-                                c.phase = Phase::Closing;
-                            }
-                            0x7F | 0x08 => {
-                                c.password.pop();
-                            }
-                            0x20..=0x7E if c.password.len() < 64 => c.password.push(data as char),
-                            _ => {}
-                        },
-                        Phase::Idle | Phase::Closing => {}
                     }
+                    Phase::Password { tries } => match data {
+                        b'\r' | b'\n' => {
+                            if c.password.is_empty() && data == b'\n' {
+                                continue; // the LF of a CR LF
+                            }
+                            if Some(&c.password) == password.as_ref() {
+                                c.password.clear();
+                                c.reply.extend_from_slice(b"\r\n");
+                                login = true;
+                                break; // the rest of the input belongs to the shell
+                            }
+                            c.password.clear();
+                            let tries = tries + 1;
+                            if tries >= MAX_PASSWORD_TRIES {
+                                c.reply.extend_from_slice(b"\r\nlogin incorrect\r\n");
+                                c.phase = Phase::Closing;
+                                logln!("telnet: {} gave a wrong password {} times", c.who, tries);
+                            } else {
+                                c.reply.extend_from_slice(b"\r\nlogin incorrect\r\npassword: ");
+                                c.phase = Phase::Password { tries };
+                            }
+                        }
+                        0x03 | 0x04 => {
+                            c.reply.extend_from_slice(b"\r\n");
+                            c.phase = Phase::Closing;
+                        }
+                        0x7F | 0x08 => {
+                            c.password.pop();
+                        }
+                        0x20..=0x7E if c.password.len() < 64 => c.password.push(data as char),
+                        _ => {}
+                    },
+                    Phase::Idle | Phase::Closing => {}
                 }
             }
-            if c.phase == Phase::Attached && !ATTACHED.load(Ordering::Relaxed) {
-                let who = remote.map_or(String::from("?"), |e| format!("{}", e));
-                self.attach(&who);
+            if login && !self.attach(i) {
+                self.refuse(i);
             }
         }
 
-        let c = &mut self.conns[i];
+        // The shell logged out (or its tty was hung up otherwise): send the rest, then close.
+        if self.conns[i].phase == Phase::Attached {
+            if let Some(t) = self.conns[i].tty {
+                if console::tty(t).hangup.load(Ordering::Acquire) {
+                    logln!("telnet: {} logged out of tty{}", self.conns[i].who, t);
+                    self.conns[i].phase = Phase::Closing;
+                }
+            }
+        }
 
-        // Output: private replies first, then console output while attached.
+        // Output: private replies first, then the tty's output.
+        let sock = sockets.get_mut::<tcp::Socket>(self.conns[i].handle);
+        let c = &mut self.conns[i];
         if !c.reply.is_empty() && sock.can_send() {
             if let Ok(n) = sock.send_slice(&c.reply) {
                 c.reply.drain(..n);
             }
         }
-        if c.reply.is_empty() && c.phase == Phase::Attached {
+        let mut out_empty = true;
+        if let (true, Some(t)) = (c.reply.is_empty(), c.tty) {
+            let tty = console::tty(t);
             arch::without_interrupts(|| {
-                let mut out = OUT.lock();
+                let mut out = tty.out.lock();
                 while out.len() > 0 && sock.can_send() {
                     match sock.send_slice(out.front()) {
                         Ok(n) if n > 0 => out.consume(n),
@@ -280,45 +307,33 @@ impl Server {
                     }
                 }
                 if out.len() == 0 {
-                    STALLED.store(false, Ordering::Relaxed);
+                    tty.stalled.store(false, Ordering::Relaxed);
                 }
-                let dropped = DROPPED.swap(0, Ordering::Relaxed);
+                let dropped = tty.dropped.swap(0, Ordering::Relaxed);
                 if dropped > 0 {
                     let note = format!("\r\n[telnet: {} bytes of output dropped]\r\n", dropped);
                     for b in note.bytes() {
                         out.push(b);
                     }
                 }
+                out_empty = out.len() == 0;
             });
         }
-        if c.phase == Phase::Closing && c.reply.is_empty() {
+        if c.phase == Phase::Closing && c.reply.is_empty() && out_empty {
             sock.close(); // FIN once the farewell is sent
+            self.release(i);
         }
 
         // The client closed its side: finish closing ours (the next round re-listens).
+        let sock = sockets.get_mut::<tcp::Socket>(self.conns[i].handle);
         if sock.state() == tcp::State::CloseWait && !sock.can_recv() {
-            if c.phase == Phase::Attached {
-                notice!("\ntelnet: session ended");
+            if self.conns[i].phase == Phase::Attached {
+                logln!("telnet: {} on tty{}: session ended", self.conns[i].who, self.conns[i].tty.unwrap_or(0));
             }
-            self.detach(i);
+            self.release(i);
             self.conns[i].phase = Phase::Closing;
-            sockets.get_mut::<tcp::Socket>(self.conns[i].handle).close();
+            sock.close();
         }
-    }
-
-    fn attach(&mut self, who: &str) {
-        self.sessions += 1;
-        arch::without_interrupts(|| {
-            OUT.lock().clear();
-            IN.lock().clear();
-        });
-        DROPPED.store(0, Ordering::Relaxed);
-        STALLED.store(false, Ordering::Relaxed);
-        DETACH.store(false, Ordering::Relaxed);
-        // Announce on the serial side before mirroring starts, then mirror.
-        notice!("\ntelnet: {} attached to the console", who);
-        ATTACHED.store(true, Ordering::Relaxed);
-        console::request_redraw();
     }
 }
 
@@ -377,12 +392,13 @@ impl Conn {
     }
 }
 
-/// Ask the telnet service to end the session (`logout`). False if nobody is attached.
+/// `logout`: end the current network session. False on COM1.
 pub fn request_logout() -> bool {
-    if !ATTACHED.load(Ordering::Relaxed) {
+    let t = console::current();
+    if t == console::SERIAL {
         return false;
     }
-    console::flush(200);
-    DETACH.store(true, Ordering::Relaxed);
+    crate::println!("logged out");
+    console::tty(t).hang_up();
     true
 }

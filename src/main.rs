@@ -174,6 +174,7 @@ fn panic(info: &PanicInfo) -> ! {
     arch::disable_interrupts();
     // Don't deadlock if we panicked while holding the console lock.
     unsafe { drivers::uart::CONSOLE.force_unlock() };
+    console::set_fatal(true);
     println!("\n*** KERNEL PANIC: {}", info);
     arch::halt_forever()
 }

@@ -1,4 +1,4 @@
-//! Serial command shell.
+//! Command shell: one on COM1 (thread 0) and one per network session (console.rs ttys).
 
 mod commands;
 mod editor;
@@ -63,13 +63,33 @@ pub fn execute(line: &str) {
     }
 }
 
+const HELLO: &str = "type 'help' for commands; arrows/history/tab completion work.";
+
+/// The COM1 shell (thread 0). Never returns.
 pub fn run() -> ! {
-    println!("type 'help' for commands; arrows/history/tab completion work.");
+    println!("{}", HELLO);
     let mut editor = editor::Editor::new();
     loop {
-        let line = editor.read_line("ankylo> ", complete);
-        execute(&line);
+        if let Some(line) = editor.read_line("ankylo> ", complete) {
+            execute(&line);
+        }
     }
+}
+
+/// A network session's shell, on tty `tty` (its own thread). Returns when the session ends
+/// (hangup or `logout`), dropping the editor and its history, then frees the tty's shell.
+pub fn session(tty: usize) {
+    println!("{}", HELLO);
+    let prompt = alloc::format!("ankylo:tty{}> ", tty);
+    let mut editor = editor::Editor::new();
+    while let Some(line) = editor.read_line(&prompt, complete) {
+        execute(&line);
+        if crate::console::hung_up() {
+            break;
+        }
+    }
+    drop(editor);
+    crate::console::tty(tty).shell.store(false, core::sync::atomic::Ordering::Release);
 }
 
 /// Parse a dotted-quad IPv4 address.

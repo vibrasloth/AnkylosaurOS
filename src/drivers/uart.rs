@@ -104,7 +104,7 @@ pub fn handle_irq() {
         }
     }
     drop(rx);
-    crate::console::INPUT.wake_all();
+    crate::console::tty(crate::console::SERIAL).input.wake_all();
 }
 
 /// Next received byte, if any.

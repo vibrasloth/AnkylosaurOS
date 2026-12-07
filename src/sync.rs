@@ -27,3 +27,26 @@ impl<T> Mutex<T> {
         self.0.try_lock()
     }
 }
+
+/// A "one at a time" flag for commands that can't run twice at once (each shell session is
+/// its own thread): `try_claim` fails while another holder has it; dropping the guard frees it.
+pub struct Exclusive(core::sync::atomic::AtomicBool);
+
+pub struct ExclusiveGuard<'a>(&'a Exclusive);
+
+impl Exclusive {
+    pub const fn new() -> Self {
+        Self(core::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub fn try_claim(&self) -> Option<ExclusiveGuard<'_>> {
+        use core::sync::atomic::Ordering;
+        (!self.0.swap(true, Ordering::Acquire)).then_some(ExclusiveGuard(self))
+    }
+}
+
+impl Drop for ExclusiveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.0.store(false, core::sync::atomic::Ordering::Release);
+    }
+}

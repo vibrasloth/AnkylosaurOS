@@ -206,7 +206,7 @@ extern "C" fn isr_dispatch(frame_ptr: *mut TrapFrame) -> *mut TrapFrame {
         }
         v => {
             unsafe { uart::CONSOLE.force_unlock() };
-            crate::println!("unexpected interrupt vector {}", v);
+            crate::log!("unexpected interrupt vector {}\n", v);
             frame_ptr
         }
     }
@@ -215,6 +215,10 @@ extern "C" fn isr_dispatch(frame_ptr: *mut TrapFrame) -> *mut TrapFrame {
 fn exception(f: &mut TrapFrame) {
     // We may have faulted while holding the console lock.
     unsafe { uart::CONSOLE.force_unlock() };
+    // Breakpoint and debug traps are resumable: report them on the thread's own tty. A fatal
+    // report goes to COM1 (a network tty's output would never be sent).
+    let resumable = matches!(f.vector, 1 | 3);
+    crate::console::set_fatal(!resumable);
 
     let name = EXCEPTION_NAMES[f.vector as usize];
     crate::println!("\n*** EXCEPTION {}: {}  err={:#010x}", f.vector, name, f.error);
@@ -223,8 +227,7 @@ fn exception(f: &mut TrapFrame) {
     }
     dump(f);
 
-    // Breakpoint and debug traps are resumable; everything else is fatal for now.
-    if matches!(f.vector, 1 | 3) {
+    if resumable {
         crate::println!("(resuming)");
         return;
     }
@@ -283,6 +286,7 @@ fn dump(f: &TrapFrame) {
 /// interrupted state saved in the main TSS. Never returns.
 pub extern "C" fn double_fault_task() -> ! {
     unsafe { uart::CONSOLE.force_unlock() };
+    crate::console::set_fatal(true);
     let t = gdt::interrupted_state();
     let (cr0, cr2, cr3) = control_registers();
     crate::println!("\n*** DOUBLE FAULT");

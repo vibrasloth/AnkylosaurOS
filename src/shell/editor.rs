@@ -35,6 +35,8 @@ enum Key {
     Cancel,
     Redraw,
     Ignore,
+    /// The session is over (network tty hung up).
+    Hangup,
 }
 
 pub struct Editor {
@@ -78,7 +80,11 @@ impl Editor {
 
     fn read_key(&mut self) -> Key {
         loop {
-            let Some(b) = console::read_input() else { return Key::Redraw };
+            let b = match console::read_input() {
+                console::Input::Byte(b) => b,
+                console::Input::Redraw => return Key::Redraw,
+                console::Input::Hangup => return Key::Hangup,
+            };
             // Treat CR, LF and CRLF all as one Enter.
             let was_cr = core::mem::replace(&mut self.last_was_cr, b == b'\r');
             return match b {
@@ -131,6 +137,7 @@ impl Editor {
                             };
                         }
                         0x40..=0x7E => return Key::Ignore, // some other final byte
+                        0x00..=0x1F => return Key::Ignore, // broken sequence (or a hangup)
                         _ => {}
                     }
                 }
@@ -149,7 +156,8 @@ impl Editor {
     }
 
     /// Read one line. `complete(prefix)` returns the command names starting with `prefix`.
-    pub fn read_line(&mut self, prompt: &str, complete: impl Fn(&str) -> Vec<&'static str>) -> String {
+    /// None when the session is over.
+    pub fn read_line(&mut self, prompt: &str, complete: impl Fn(&str) -> Vec<&'static str>) -> Option<String> {
         let mut line = Line { prompt, buf: Vec::new(), cursor: 0 };
         // Position in history while browsing (== len when editing a fresh line).
         let mut hist_pos = self.history.len();
@@ -178,7 +186,7 @@ impl Editor {
                         }
                         self.history.push(s.clone());
                     }
-                    return s;
+                    return Some(s);
                 }
                 Key::Backspace if line.cursor > 0 => {
                     line.cursor -= 1;
@@ -247,8 +255,9 @@ impl Editor {
                 }
                 Key::Cancel => {
                     println!("^C");
-                    return String::new();
+                    return Some(String::new());
                 }
+                Key::Hangup => return None,
                 Key::Redraw => line.redraw(),
                 Key::Tab => self.complete(&mut line, &complete),
                 _ => {}

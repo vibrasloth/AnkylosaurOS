@@ -37,7 +37,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use spin::Mutex;
 
 pub const YIELD_VECTOR: u32 = 0x81;
@@ -92,6 +92,8 @@ struct Thread {
     wake_at: Option<u32>,
     /// The last sleep ended by a `wake_all` rather than the timeout.
     woken: bool,
+    /// The thread's terminal (console.rs): where its `print!` goes and input comes from.
+    tty: usize,
 }
 
 struct Sched {
@@ -104,6 +106,8 @@ struct Sched {
 /// Only locked with interrupts disabled.
 static SCHED: Mutex<Sched> = Mutex::new(Sched { threads: Vec::new(), current: 0, next_id: 0, slots_used: 0 });
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The running thread's tty, updated on every switch (read on every `print!`, lock-free).
+static CURRENT_TTY: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -171,10 +175,11 @@ pub fn init() {
             queue: 0,
             wake_at: None,
             woken: false,
+            tty: 0,
         });
         s.next_id = 1;
     });
-    spawn_inner("idle", true, Box::new(|| loop {
+    spawn_inner("idle", true, 0, Box::new(|| loop {
         arch::halt_until_interrupt();
     }))
     .expect("sched: can't create the idle thread");
@@ -185,13 +190,23 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-/// Start a kernel thread running `f`. Returns its id.
-pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<u32, &'static str> {
-    reap();
-    spawn_inner(name, false, Box::new(f))
+/// The running thread's tty.
+pub fn current_tty() -> usize {
+    CURRENT_TTY.load(Ordering::Relaxed)
 }
 
-fn spawn_inner(name: &str, idle: bool, f: Entry) -> Result<u32, &'static str> {
+/// Start a kernel thread running `f`, on the current thread's tty. Returns its id.
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<u32, &'static str> {
+    spawn_on(current_tty(), name, f)
+}
+
+/// Start a kernel thread running `f` on tty `tty`. Returns its id.
+pub fn spawn_on(tty: usize, name: &str, f: impl FnOnce() + Send + 'static) -> Result<u32, &'static str> {
+    reap();
+    spawn_inner(name, false, tty, Box::new(f))
+}
+
+fn spawn_inner(name: &str, idle: bool, tty: usize, f: Entry) -> Result<u32, &'static str> {
     let slot = arch::without_interrupts(|| {
         let mut s = SCHED.lock();
         let slot = (0..SLOTS).find(|&i| s.slots_used & (1 << i) == 0)?;
@@ -259,6 +274,7 @@ fn spawn_inner(name: &str, idle: bool, f: Entry) -> Result<u32, &'static str> {
             queue: 0,
             wake_at: None,
             woken: false,
+            tty,
         });
         id
     });
@@ -498,6 +514,7 @@ pub fn schedule(frame: *mut TrapFrame, event: Event) -> *mut TrapFrame {
     }
     s.threads[next].state = State::Running;
     s.current = next;
+    CURRENT_TTY.store(s.threads[next].tty, Ordering::Relaxed);
     s.threads[next].esp as *mut TrapFrame
 }
 
@@ -507,6 +524,7 @@ pub struct Info {
     pub state: State,
     pub cpu_ms: u64,
     pub runs: u32,
+    pub tty: usize,
     /// (bytes used at most, size), measured from the fill pattern.
     pub stack: (u32, u32),
 }
@@ -533,6 +551,7 @@ pub fn threads() -> Vec<Info> {
                     state: t.state,
                     cpu_ms: t.ticks as u64 * 1000 / pit::TICK_HZ as u64,
                     runs: t.runs,
+                    tty: t.tty,
                     stack,
                 }
             })

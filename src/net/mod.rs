@@ -17,7 +17,7 @@ pub mod telnet;
 
 use crate::arch::{self, pit};
 use crate::drivers::nic;
-use crate::{print, println};
+use crate::{logln, println};
 use alloc::vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use alloc::vec::Vec;
@@ -101,16 +101,16 @@ impl Net {
             Some((addr, router, dns)) => {
                 self.set_addr(Some(addr), router);
                 self.dns = dns;
-                print!("\nnet: {} dhcp: {}", self.nic_name, addr);
-                if let Some(gw) = router {
-                    print!(" gw {}", gw);
+                // log: this may run inside a session's command that polls the stack.
+                match router {
+                    Some(gw) => logln!("net: {} dhcp: {} gw {}", self.nic_name, addr, gw),
+                    None => logln!("net: {} dhcp: {}", self.nic_name, addr),
                 }
-                println!();
             }
             None => {
                 // smoltcp also reports Deconfigured once at startup; only mention a real loss.
                 if self.address().is_some() {
-                    println!("\nnet: {} dhcp: lease lost", self.nic_name);
+                    logln!("net: {} dhcp: lease lost", self.nic_name);
                 }
                 self.set_addr(None, None);
                 self.dns.clear();
@@ -201,6 +201,11 @@ fn telnet_note(t: &telnet::Server) -> &'static str {
 /// there's no client, or the stack is busy elsewhere).
 pub fn console_flushed() -> bool {
     NET.try_lock().and_then(|g| g.as_ref().map(|n| n.telnet.flushed(&n.sockets))).unwrap_or(true)
+}
+
+/// (tty, remote endpoint) of every attached telnet session.
+pub fn telnet_sessions() -> Vec<(usize, alloc::string::String)> {
+    with(|n| n.telnet.attached()).unwrap_or_default()
 }
 
 /// Bring up the stack on the configured NIC. Returns false if there's no such NIC.

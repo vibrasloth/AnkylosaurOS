@@ -71,9 +71,9 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   `wait` returns at once: no lost wakeups, occasional spurious ones, so re-check),
   `sched::sleep_ticks/sleep_until` (also `pit::sleep_ms`), and `wait_interrupt`
   (`arch::enable_interrupts_and_halt`, State `WaitIrq`: any hardware IRQ incl. the tick) for
-  polling loops (`ping`, fetch, console drain). Queues: `console::INPUT` (UART IRQ,
-  `console::push_input`, `console::request_redraw`; the shell sleeps <= 250 ms for idle work)
-  and `net::WAKE` (NIC IRQ, console output while telnet is attached; the net thread sleeps
+  polling loops (`ping`, fetch, console drain). Queues: each tty's `input` (UART IRQ for tty0,
+  `Tty::push_input`, `request_redraw`, `hang_up`; a shell sleeps <= 250 ms for idle work)
+  and `net::WAKE` (NIC IRQ, output to a network tty; the net thread sleeps
   until smoltcp's `poll_delay`, at most 1 s). Idle QEMU: ~4 switches/s for main, ~1 for net.
   Verified on the board: `thread wake 5000` = 16 us per round trip (2 wakeups + 2 blocks), 0
   timeouts; `thread sleep 1000` = 101 ticks.
@@ -90,7 +90,7 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Threads: 0 main (shell), 1 idle, 2 net (`net_thread` in main.rs, spawned after `net::init`).
   Verified on the board: HTTP and inbound ping answer while the shell runs `stress cpu 10`.
 - `thread spin|bench|wake|sleep|overflow` exercise it; `ps` lists threads and queue wakeup
-  counts. Not yet: per-session shells, priorities.
+  counts. Not yet: priorities, killing a faulting thread instead of halting.
 - Measured in QEMU: telnet keystroke to echo transmit ~0.1 ms in the kernel. The ~10 ms a
   client sees is slirp delivering the packet (the old tick-driven code measured the same).
 
@@ -104,6 +104,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Watchdog: every WDTMRCTL write needs keys 0x3333,0xCCCC; feed = 0xAAAA,0x5555; clear GPECHO
   around writes (silicon bug). Fed from `crate::idle()` (the shell's input wait, at least every
   250 ms), so a wedged shell or scheduler gets reset; busy *threads* don't starve it.
+  Verified on the board after the wait-queue change: idle with `wdt on 1` (serial and with
+  telnet attached) never resets; `wdt hang` still does.
 - RESSTA is read+cleared at boot (reset cause); verified: watchdog bit survives to the next boot. RESCFG bit 0 = software reset (`arch::reboot`), verified; it leaves RESSTA at 0, as does power-on.
   A triple fault (`crash triple`) is recorded as CPU shutdown (verified), so any reset that
   shows `[none recorded]` without a `reboot` was not a kernel crash or the watchdog.
@@ -157,16 +159,27 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   2026-12-03, so the board never answered pings). slirp answers ping to 10.0.2.2 but can't
   ping the guest; to test inbound traffic, connect two QEMUs with `-netdev socket,listen=` /
   `connect=` (distinct `mac=`, `-append ip=10.9.0.x/24`) and ping one from the other.
-- Console (src/console.rs): `print!` goes to the UART and, while a telnet client is attached,
-  into `console::OUT` (16 KiB, NVT CRLF form); input merges the UART ring with `console::IN`.
-  Read input via `console::{try_read, read_byte}`, never `uart::` directly. When OUT fills,
-  `_print` runs `net::poll()` to drain it (only with interrupts on and NET/NICS not held up
-  the stack; gives up after 1 s and marks the client STALLED, then drops output).
+- Console (src/console.rs): ttys, `console::TTYS` = 3: tty0 = COM1, tty1-2 = telnet sessions
+  (`console::tty(i)`: `out` 16 KiB NVT ring, `inp` ring, `input` WaitQueue, `hangup`, `open`
+  = a connection uses it, `shell` = a shell thread runs on it). Every thread has a tty
+  (`sched::current_tty()`, a lock-free atomic updated on each switch; `spawn` inherits it,
+  `spawn_on(tty, ..)`). `print!` goes to the current thread's tty; `log!`/`logln!` always to
+  COM1 (use them for kernel messages: DHCP, telnet events; code in `Net::poll` may run inside
+  a session's `ping`). Fatal fault/panic reports set `console::set_fatal` -> COM1 only;
+  resumable int3/debug report on the thread's tty. Read input via `console::{try_read,
+  read_byte, read_input}`, never `uart::` directly; after a hangup `try_read`/`read_byte`
+  return Ctrl-C and `read_input` returns `Hangup`. When a tty's `out` fills, `_print` runs
+  `net::poll()` to drain it (gives up after 1 s, marks it `stalled`, then drops output).
 - Telnet (src/net/telnet.rs, port 23; verified on the board): serviced from `Net::poll`, so also during `ping`/fetch
-  loops. Character mode (WILL ECHO/SGA, refuses other options). 2 sockets: one session, the
-  other turns a second client away. `telnet_password`, `telnet=off`. Notices from the idle
-  loop use `notice!` (sets `console::REDRAW` so the line editor reprints the prompt).
-  QEMU: host 4523 -> :23 (`TELNET_PORT`); test with a python socket client (handles IAC).
+  loops. Character mode (WILL ECHO/SGA, refuses other options). `TTYS` sockets: one per
+  network tty + one to turn a client away. On login it takes a free tty and spawns a shell
+  thread `ttyN` running `shell::session(tty)` (returns on hangup -> editor/history dropped,
+  clears `shell`). Peer close/timeout -> `hang_up` + `open` cleared; `logout` -> the shell
+  hangs up its own tty, telnet drains `out` and closes. A tty is reused once `open` and
+  `shell` are both false. `telnet_password`, `telnet=off`. Commands with static state or that
+  borrow most frames claim a `sync::Exclusive` (`install`/`stress mem`, `thread bench/wake`).
+  QEMU: host 4523 -> :23 (`TELNET_PORT`); test with a python socket client (handles IAC);
+  several clients at once work. Per-session shells verified on the board (2026-12-07).
 - `mkroot.sh` strips debug info from the served kernel (6.5 MB → ~220 KB); use the
   unstripped `target/i486-none/release/ankylosauros` for `addr2line`.
 - Gotcha: `M.lock().a != M.lock().b` deadlocks (the first guard lives to the end of the
@@ -204,8 +217,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Entry asm lives in `global_asm!` (Intel syntax) in `src/boot.rs`; no separate nasm step.
 - Hardware access: `arch::port::{inb,outb,...}` for I/O ports, volatile reads/writes for MMIO.
   Keep each device in `src/drivers/<name>.rs`.
-- Output via `println!`/`print!` (serial; runs with interrupts disabled). Never print from IRQ
-  handlers. Exception/panic paths force-unlock the console before printing.
+- Output via `println!`/`print!` (the current thread's tty; serial writes run with interrupts
+  disabled), `log!`/`logln!` for kernel messages (COM1). Never print from IRQ handlers. Exception/panic paths force-unlock the console before printing.
 - Interrupts: all vectors go through 16-byte stubs in `arch/idt.rs` → `isr_dispatch(&mut TrapFrame)`.
   Add IRQ handlers to the match there and `pic::unmask(irq)` in the driver's init. PIC remapped
   to vectors 0x20–0x2F. Interrupt gates clear IF on entry; no nested interrupts.
