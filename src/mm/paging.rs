@@ -153,7 +153,7 @@ pub fn init(ram_end: u32) {
     }
 
     // The double-fault task switch loads CR3 from its TSS.
-    arch::gdt::set_double_fault_cr3(pd);
+    arch::gdt::set_task_cr3(pd);
 
     unsafe {
         asm!(

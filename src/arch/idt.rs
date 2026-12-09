@@ -46,6 +46,8 @@ isr_common:
     push %esp              /* &TrapFrame */
     call isr_dispatch
     mov %eax, %esp         /* the frame to resume (another thread's after a switch) */
+    .global isr_resume
+isr_resume:                /* also entered with ESP = a saved frame after a double fault */
     pop %gs
     pop %fs
     pop %es
@@ -58,8 +60,38 @@ isr_common:
     options(att_syntax)
 );
 
+// Double-fault task entry (TSS EIP). The CPU pushed an error code on the task's fresh
+// stack. If the handler returns, the faulting thread was killed: IRET with NT set returns
+// to the main task, whose saved state the handler redirected to another thread. That IRET
+// saves this task's EIP just past it, so the next double fault enters at the `jmp`.
+global_asm!(
+    r#"
+    .section .text.double_fault, "ax"
+    .global double_fault_entry
+double_fault_entry:
+    add $4, %esp           /* error code (always 0) */
+    call {handler}
+    pushfl
+    orl $0x4000, (%esp)    /* NT: IRET is a task return (the CPU set it; make sure) */
+    popfl
+    iret
+    jmp double_fault_entry
+
+    /* Where the main task resumes after a recovered double fault (ESP = a saved frame):
+       the task switch set CR0.TS; clear it (no FPU state, but keep CR0 as it was). */
+    .global double_fault_resume
+double_fault_resume:
+    clts
+    jmp isr_resume
+"#,
+    handler = sym double_fault_task,
+    options(att_syntax)
+);
+
 unsafe extern "C" {
     static isr_stubs: u8;
+    fn double_fault_resume();
+    pub fn double_fault_entry();
 }
 
 /// Register state saved by `isr_common`, lowest address first.
@@ -177,10 +209,7 @@ const EXCEPTION_NAMES: [&str; 32] = [
 extern "C" fn isr_dispatch(frame_ptr: *mut TrapFrame) -> *mut TrapFrame {
     let frame = unsafe { &mut *frame_ptr };
     match frame.vector {
-        0..32 => {
-            exception(frame);
-            frame_ptr
-        }
+        0..32 => exception(frame_ptr),
         sched::YIELD_VECTOR => sched::schedule(frame_ptr, sched::Event::Yield),
         v if v >= IRQ_BASE && v < IRQ_BASE + 16 => {
             let irq = (v - IRQ_BASE) as u8;
@@ -212,7 +241,10 @@ extern "C" fn isr_dispatch(frame_ptr: *mut TrapFrame) -> *mut TrapFrame {
     }
 }
 
-fn exception(f: &mut TrapFrame) {
+/// Report an exception; returns the frame to resume: the same one for int3/debug traps,
+/// another thread's when the faulting thread could be killed. Otherwise halts.
+fn exception(frame_ptr: *mut TrapFrame) -> *mut TrapFrame {
+    let f = unsafe { &*frame_ptr };
     // We may have faulted while holding the console lock.
     unsafe { uart::CONSOLE.force_unlock() };
     // Breakpoint and debug traps are resumable: report them on the thread's own tty. A fatal
@@ -229,10 +261,40 @@ fn exception(f: &mut TrapFrame) {
 
     if resumable {
         crate::println!("(resuming)");
-        return;
+        return frame_ptr;
     }
-    crate::println!("system halted.");
-    super::halt_forever();
+    kill_or_halt(f.eflags & EFLAGS_IF != 0, name);
+    sched::schedule(frame_ptr, sched::Event::Yield)
+}
+
+const EFLAGS_IF: u32 = 1 << 9;
+
+/// After a fatal fault or panic, reported on COM1 (`set_fatal`): kill the running thread if
+/// that's safe (`sched::killable`) and replace it if it was a shell, else halt. `if_on`:
+/// interrupts were enabled where it happened. On return the thread is marked dead and the
+/// caller switches away from it; interrupts must be disabled.
+pub fn kill_or_halt(if_on: bool, what: &str) {
+    let victim = sched::killable(if_on).and_then(|v| crate::shell::replace_killed(v.tty, v.id).map(|r| (v, r)));
+    let (v, replaced) = match victim {
+        Ok(x) => x,
+        Err(why) => {
+            crate::println!("system halted ({}).", why);
+            super::halt_forever();
+        }
+    };
+    crate::println!("killed thread {} ({}) on tty{}{}.", v.id, v.name, v.tty, replaced);
+    crate::console::set_fatal(false);
+    if v.tty != crate::console::SERIAL {
+        // Tell the session too (the register dump went to COM1 only).
+        crate::println!("\n*** {}: thread {} ({}) killed{} (details on the console)", what, v.id, v.name, replaced);
+    }
+    // Redraw the prompts the report broke into; a new shell prints its own.
+    for t in [crate::console::SERIAL, v.tty] {
+        if !(t == v.tty && !replaced.is_empty()) {
+            crate::console::request_redraw(t);
+        }
+    }
+    sched::kill_current();
 }
 
 fn control_registers() -> (u32, u32, u32) {
@@ -282,9 +344,10 @@ fn dump(f: &TrapFrame) {
     crate::println!("CR0={:08x} CR2={:08x} CR3={:08x}", cr0, cr2, cr3);
 }
 
-/// Entry point of the double-fault task (vector 8 task gate). Runs on its own stack with the
-/// interrupted state saved in the main TSS. Never returns.
-pub extern "C" fn double_fault_task() -> ! {
+/// The double-fault task's handler (vector 8 task gate, entered via `double_fault_entry`).
+/// Runs on its own stack with the interrupted state saved in the main TSS. Returns only if
+/// the faulting thread was killed, with the main task redirected to the next thread.
+extern "C" fn double_fault_task() {
     unsafe { uart::CONSOLE.force_unlock() };
     crate::console::set_fatal(true);
     let t = gdt::interrupted_state();
@@ -302,6 +365,9 @@ pub extern "C" fn double_fault_task() -> ! {
     crate::println!("EAX={:08x} EBX={:08x} ECX={:08x} EDX={:08x}", t.eax, t.ebx, t.ecx, t.edx);
     crate::println!("ESI={:08x} EDI={:08x} EBP={:08x} ESP={:08x}", t.esi, t.edi, t.ebp, t.esp);
     crate::println!("CR0={:08x} CR2={:08x} CR3={:08x}", cr0, cr2, cr3);
-    crate::println!("system halted.");
-    super::halt_forever();
+    let if_on = t.eflags & EFLAGS_IF != 0;
+    kill_or_halt(if_on, "double fault");
+    // The thread's stack is unusable: resume the next thread's saved frame directly.
+    let next = sched::schedule(core::ptr::null_mut(), sched::Event::Yield);
+    gdt::redirect_main_task(double_fault_resume as *const () as u32, next as u32);
 }

@@ -43,7 +43,7 @@ pub static COMMANDS: &[Command] = &[
         arch::reboot()
     }),
     cmd!("ps", "", System, "threads: state, CPU time, switches, stack use", |_| ps()),
-    cmd!("thread", "spin <secs> [n] | bench [n] | wake [n] | sleep <ms> | overflow", System, "scheduler tests (thread alone: usage)", thread),
+    cmd!("thread", "spin <secs> [n] | bench [n] | wake [n] | sleep <ms> | overflow | fault", System, "scheduler tests (thread alone: usage)", thread),
     cmd!("mem", "", Memory, "memory map, frames, paging, heap", |_| mem()),
     cmd!("heaptest", "", Memory, "exercise the heap allocator", |_| heaptest()),
     cmd!("sc520", "", Hardware, "chip info, reset cause, interrupt routing", |_| sc520_info()),
@@ -80,7 +80,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("poke", "<addr> <value> [1|2|4]", Debug, "write memory (writable pages only)", poke),
     cmd!("in", "<port> [1|2|4]", Debug, "read an I/O port", port_in),
     cmd!("out", "<port> <value> [1|2|4]", Debug, "write an I/O port", port_out),
-    cmd!("crash", "<kind>", Debug, "fault on purpose: int3 ud gp div0 null wp overflow triple", crash),
+    cmd!("crash", "<kind>", Debug, "fault on purpose: int3 ud gp div0 null wp overflow panic locked cli triple", crash),
     cmd!("stress", "cpu <secs> | net <url> [n] | mem [passes] [down]", Debug, "load / RAM tests (stress alone: usage)", stress),
 ];
 
@@ -791,6 +791,14 @@ fn crash(args: &mut Args) {
             let n = recurse(0);
             println!("{}", n); // unreachable
         }
+        Some("panic") => panic!("crash panic"),
+        // Killing a thread is unsafe in these two cases: they must halt the system.
+        Some("locked") => {
+            static LOCK: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+            let _g = LOCK.lock();
+            unsafe { asm!("mov {0}, [0]", out(reg) _, options(nostack)) };
+        }
+        Some("cli") => unsafe { asm!("cli", "mov {0}, [0]", out(reg) _, options(nostack)) },
         Some("triple") => {
             // An empty IDT: the breakpoint can't be delivered (#GP), neither can the #GP
             // (#DF), nor the #DF -> CPU shutdown. The SC520 turns that into a reset; the next
@@ -799,7 +807,11 @@ fn crash(args: &mut Args) {
             let empty_idt = [0u16; 3]; // limit 0, base 0
             unsafe { asm!("cli", "lidt [{0}]", "int3", in(reg) empty_idt.as_ptr(), options(nostack)) };
         }
-        _ => println!("usage: crash int3|ud|gp|div0|null|wp|overflow|triple (all but int3 halt or reset)"),
+        _ => {
+            println!("usage: crash int3|ud|gp|div0|null|wp|overflow|panic|locked|cli|triple");
+            println!("  int3 resumes; the others up to panic kill the shell (a new one starts);");
+            println!("  locked (holding a lock) and cli (interrupts off) halt; triple resets");
+        }
     }
 }
 
@@ -968,12 +980,22 @@ fn thread(args: &mut Args) {
                 Err(e) => println!("thread: {}", e),
             }
         }
+        Some("fault") => {
+            match sched::spawn("fault", || {
+                sched::sleep_ticks(10); // let the shell print its line first
+                unsafe { asm!("mov {0}, [0]", out(reg) _, options(nostack)) };
+            }) {
+                Ok(id) => println!("started thread {}", id),
+                Err(e) => println!("thread: {}", e),
+            }
+        }
         _ => {
             println!("thread spin <secs> [n]  n busy threads for secs (the shell stays responsive)");
             println!("thread bench [n]        context switch cost (2 threads yielding n times each)");
             println!("thread wake [n]         wait queue round trips between 2 threads");
             println!("thread sleep <ms>       sleep and report the ticks it took");
-            println!("thread overflow         stack overflow in a thread (fatal: the system halts)");
+            println!("thread overflow         stack overflow in a thread (the thread is killed)");
+            println!("thread fault            null pointer read in a thread (the thread is killed)");
         }
     }
 }

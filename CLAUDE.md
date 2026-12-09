@@ -81,7 +81,21 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   KiB unmapped guard below; stacks are pre-filled so `ps` shows the high-water mark. Finished
   threads are reaped (stack unmapped, frames freed) from `spawn`/`ps`, never from an IRQ.
 - Stack overflow in a thread = double fault (the #PF can't push either), reported with the slot.
-  Any fatal fault still halts the whole system (no killing just the thread yet).
+- Fatal faults, double faults and panics kill just the running thread when safe
+  (`sched::killable`, `idt::kill_or_halt`): interrupts were on where it happened (so no spin
+  lock held), it holds no `sync::Mutex`/`Exclusive` (guards count per thread: `CURRENT_LOCKS`,
+  swapped on each switch), not the idle thread. Otherwise the system halts and says why. The
+  register dump goes to COM1, a one-line notice to the thread's tty. If the thread was a tty's
+  shell (`Tty::shell_id`, set by the shell itself), `shell::replace_killed` starts a new one
+  (COM1: thread "shell"; thread 0 can die, its boot stack is abandoned). The thread's heap
+  allocations leak. Double fault recovery: the DF task rewrites the main TSS (EIP =
+  `double_fault_resume`: clts, then `isr_resume` with ESP = next thread's frame) and IRETs
+  with NT set (task return); the main TSS needs CR3 (`gdt::set_task_cr3`).
+  Verified on the board (2026-12-09) in a telnet session: `thread overflow`, `crash null`,
+  `crash overflow` recover. `crash locked` halts as designed, but a telnet user only sees
+  the session freeze: the reason is on COM1, and only the watchdog (if on) resets the board.
+- `global_asm!` blocks must start with their own `.section` directive: otherwise they continue
+  in whatever section the previous block left (once: `.bss.stack`, release QEMU build only).
 - Locks: `SCHED`, heap, frames, paging, console/RX rings are `spin::Mutex` taken with
   interrupts off, so never held across a preemption. Long-held `NET`, `NICS`, `FS`, `DRIVES`
   are `sync::Mutex` (spins with `yield_now`): take only with interrupts on, never in an IRQ.
@@ -89,8 +103,8 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   30 2` with the watchdog on (shell stays responsive, no reset).
 - Threads: 0 main (shell), 1 idle, 2 net (`net_thread` in main.rs, spawned after `net::init`).
   Verified on the board: HTTP and inbound ping answer while the shell runs `stress cpu 10`.
-- `thread spin|bench|wake|sleep|overflow` exercise it; `ps` lists threads and queue wakeup
-  counts. Not yet: priorities, killing a faulting thread instead of halting.
+- `thread spin|bench|wake|sleep|overflow|fault` exercise it; `ps` lists threads and queue
+  wakeup counts. Not yet: priorities.
 - Measured in QEMU: telnet keystroke to echo transmit ~0.1 ms in the kernel. The ~10 ms a
   client sees is slirp delivering the packet (the old tick-driven code measured the same).
 
@@ -231,8 +245,9 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   usage, group, help, `fn(&mut Args)`). `help` and tab completion come from the table. Parse
   numbers with `shell::parse_num` (`0x` hex or decimal). Memory-touching debug commands must
   check `paging::lookup` first so typos can't fault.
-- `crash int3|ud|gp|div0|null|wp|overflow|triple` doubles as a regression test for fault
-  handling after touching arch/ or mm/ (`triple` resets the board on purpose).
+- `crash int3|ud|gp|div0|null|wp|overflow|panic|locked|cli|triple` doubles as a regression test
+  for fault handling after touching arch/ or mm/: int3 resumes, the faults up to `panic` kill
+  the shell (a new one starts), `locked`/`cli` must halt, `triple` resets the board on purpose.
 - `stress cpu <secs>` / `stress net <url> [n]` / `stress mem [passes]`: load and RAM tests for
   chasing resets (watchdog fed; `mem` borrows all free frames but 1 MiB and returns them).
 - Testing the editor in QEMU: Ctrl-A is QEMU's monitor escape (also picocom's), so send Home

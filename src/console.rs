@@ -106,7 +106,11 @@ pub struct Tty {
     pub open: AtomicBool,
     /// A shell thread runs on the tty (cleared when it returns).
     pub shell: AtomicBool,
+    /// That shell's thread id (`NO_THREAD` if none): it's replaced if it gets killed.
+    pub shell_id: AtomicU32,
 }
+
+pub const NO_THREAD: u32 = u32::MAX;
 
 impl Tty {
     const fn new() -> Self {
@@ -120,6 +124,7 @@ impl Tty {
             hangup: AtomicBool::new(false),
             open: AtomicBool::new(false),
             shell: AtomicBool::new(false),
+            shell_id: AtomicU32::new(NO_THREAD),
         }
     }
 

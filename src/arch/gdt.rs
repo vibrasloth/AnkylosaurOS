@@ -94,7 +94,7 @@ pub fn init() {
         (*gdt)[4] = descriptor(df as u32, TSS_SIZE - 1, 0x89, 0);
 
         let stack = &raw mut DOUBLE_FAULT_STACK;
-        (*df).eip = super::idt::double_fault_task as *const () as u32;
+        (*df).eip = super::idt::double_fault_entry as *const () as u32;
         (*df).esp = stack as u32 + size_of::<Stack>() as u32;
         (*df).eflags = 0x2; // reserved bit 1; IF clear
         (*df).cs = KERNEL_CODE as u32;
@@ -130,9 +130,26 @@ pub fn init() {
     }
 }
 
-/// The double-fault task needs the kernel page directory (task switches reload CR3).
-pub fn set_double_fault_cr3(cr3: u32) {
-    unsafe { (*(&raw mut DOUBLE_FAULT)).cr3 = cr3 };
+/// Both tasks need the kernel page directory: task switches load CR3 from the TSS (and never
+/// save it), including the switch back to the main task after a recovered double fault.
+pub fn set_task_cr3(cr3: u32) {
+    unsafe {
+        (*(&raw mut DOUBLE_FAULT)).cr3 = cr3;
+        (*(&raw mut MAIN)).cr3 = cr3;
+    }
+}
+
+/// Make the main task resume at `eip` with stack `esp`, interrupts disabled, flat kernel
+/// segments, when the double-fault task returns to it (instead of where it faulted).
+pub fn redirect_main_task(eip: u32, esp: u32) {
+    let main = unsafe { &mut *(&raw mut MAIN) };
+    main.eip = eip;
+    main.esp = esp;
+    main.eflags = 0x2; // IF clear; the frame resumed at `eip` restores the thread's flags
+    main.cs = KERNEL_CODE as u32;
+    for seg in [&mut main.ss, &mut main.ds, &mut main.es, &mut main.fs, &mut main.gs] {
+        *seg = KERNEL_DATA as u32;
+    }
 }
 
 /// State of the interrupted task, saved by the CPU on a task switch (i.e. at a double fault).

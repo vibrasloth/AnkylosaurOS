@@ -19,8 +19,8 @@ In the shell, `help` lists commands. The line editor has history (up/down), curs
 by both QEMU and picocom, so use Home instead (or press Ctrl-A twice).
 
 Handy commands: `mem` (memory map, frames, paging, heap), `peek`/`poke` (memory),
-`in`/`out` (I/O ports), and `crash int3|ud|gp|div0|null|wp|overflow` to show the fault
-reporting.
+`in`/`out` (I/O ports), and `crash int3|ud|gp|div0|null|wp|overflow|panic` to show the fault
+reporting (a fault kills only the shell's thread; a new shell starts).
 
 ## Networking
 
@@ -168,4 +168,4 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
 8. ✅ ATA PIO driver for the CF card, FAT12/16/32 (read-only, long names), ANKYLO.CFG, bootable CF image (verified on the board)
 9. ✅ `install`: update the CF card over the network (HTTP download, ATA writes, verify), verified on the board: 15.6 MiB in 3.2 s (~4.9 MB/s), compare + write + verify in 18 s
 10. ✅ Network console: telnet on port 23, optional password (verified on the board)
-11. 🚧 Kernel threads: preemptive round-robin scheduler, `ps`, `thread spin|bench|overflow`; verified on the board (~4 µs per yield/switch, busy threads with the watchdog on). network thread (verified on the board: web page and inbound ping answer during `stress cpu`), wait queues and timed sleep (idle threads no longer wake every tick; `thread wake|sleep`; verified on the board: ~16 µs per wake round trip, sleeps exact to the tick). A shell per telnet session (ttys, `who`; verified on the board). Next: priorities? killing a faulting thread instead of halting?
+11. 🚧 Kernel threads: preemptive round-robin scheduler, `ps`, `thread spin|bench|overflow`; verified on the board (~4 µs per yield/switch, busy threads with the watchdog on). network thread (verified on the board: web page and inbound ping answer during `stress cpu`), wait queues and timed sleep (idle threads no longer wake every tick; `thread wake|sleep`; verified on the board: ~16 µs per wake round trip, sleeps exact to the tick). A shell per telnet session (ttys, `who`; verified on the board). A faulting or panicking thread is killed instead of halting the system when that's safe (no lock held, interrupts on), and a killed shell is replaced (`crash`, `thread fault|overflow`; verified on the board from a telnet session: `thread overflow`, `crash null`, `crash overflow`). Next: priorities?

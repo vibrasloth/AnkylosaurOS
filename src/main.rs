@@ -171,10 +171,13 @@ fn net_thread() {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    let if_on = arch::interrupts_enabled();
     arch::disable_interrupts();
     // Don't deadlock if we panicked while holding the console lock.
     unsafe { drivers::uart::CONSOLE.force_unlock() };
     console::set_fatal(true);
     println!("\n*** KERNEL PANIC: {}", info);
-    arch::halt_forever()
+    // Kill just this thread if that's safe (halts otherwise).
+    arch::idt::kill_or_halt(if_on, "panic");
+    sched::die()
 }

@@ -3,7 +3,9 @@
 mod commands;
 mod editor;
 
+use crate::console::{NO_THREAD, SERIAL};
 use crate::println;
+use core::sync::atomic::Ordering;
 use alloc::vec::Vec;
 use commands::COMMANDS;
 
@@ -65,8 +67,9 @@ pub fn execute(line: &str) {
 
 const HELLO: &str = "type 'help' for commands; arrows/history/tab completion work.";
 
-/// The COM1 shell (thread 0). Never returns.
+/// The COM1 shell (thread 0, or its replacement after a fault). Never returns.
 pub fn run() -> ! {
+    crate::console::tty(SERIAL).shell_id.store(crate::sched::current_id(), Ordering::Release);
     println!("{}", HELLO);
     let mut editor = editor::Editor::new();
     loop {
@@ -79,6 +82,7 @@ pub fn run() -> ! {
 /// A network session's shell, on tty `tty` (its own thread). Returns when the session ends
 /// (hangup or `logout`), dropping the editor and its history, then frees the tty's shell.
 pub fn session(tty: usize) {
+    crate::console::tty(tty).shell_id.store(crate::sched::current_id(), Ordering::Release);
     println!("{}", HELLO);
     let prompt = alloc::format!("ankylo:tty{}> ", tty);
     let mut editor = editor::Editor::new();
@@ -89,7 +93,36 @@ pub fn session(tty: usize) {
         }
     }
     drop(editor);
-    crate::console::tty(tty).shell.store(false, core::sync::atomic::Ordering::Release);
+    crate::console::tty(tty).shell_id.store(NO_THREAD, Ordering::Release);
+    crate::console::tty(tty).shell.store(false, Ordering::Release);
+}
+
+/// Thread `id` on tty `tty` is being killed after a fault (interrupts disabled). If it was
+/// the tty's shell, start a new one, so the console stays usable; a network session whose
+/// client already left just gets its tty freed. Returns what happened, for the fault report;
+/// Err if COM1 would be left without a shell.
+pub fn replace_killed(tty: usize, id: u32) -> Result<&'static str, &'static str> {
+    let t = crate::console::tty(tty);
+    if t.shell_id.load(Ordering::Acquire) != id {
+        return Ok("");
+    }
+    t.shell_id.store(NO_THREAD, Ordering::Release);
+    if tty == SERIAL {
+        // The new shell writes its id on start; `run` never returns.
+        return match crate::sched::spawn_on(SERIAL, "shell", || run()) {
+            Ok(_) => Ok("; a new shell runs on COM1"),
+            Err(_) => Err("can't start a new shell on COM1"),
+        };
+    }
+    if !t.hangup.load(Ordering::Acquire) {
+        let name = alloc::format!("tty{}", tty);
+        if crate::sched::spawn_on(tty, &name, move || session(tty)).is_ok() {
+            return Ok("; a new shell runs on its tty");
+        }
+        t.hang_up();
+    }
+    t.shell.store(false, Ordering::Release);
+    Ok("; its session is closed")
 }
 
 /// Parse a dotted-quad IPv4 address.
