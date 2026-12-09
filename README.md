@@ -169,3 +169,9 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
 9. ✅ `install`: update the CF card over the network (HTTP download, ATA writes, verify), verified on the board: 15.6 MiB in 3.2 s (~4.9 MB/s), compare + write + verify in 18 s
 10. ✅ Network console: telnet on port 23, optional password (verified on the board)
 11. 🚧 Kernel threads: preemptive round-robin scheduler, `ps`, `thread spin|bench|overflow`; verified on the board (~4 µs per yield/switch, busy threads with the watchdog on). network thread (verified on the board: web page and inbound ping answer during `stress cpu`), wait queues and timed sleep (idle threads no longer wake every tick; `thread wake|sleep`; verified on the board: ~16 µs per wake round trip, sleeps exact to the tick). A shell per telnet session (ttys, `who`; verified on the board). A faulting or panicking thread is killed instead of halting the system when that's safe (no lock held, interrupts on), and a killed shell is replaced (`crash`, `thread fault|overflow`; verified on the board from a telnet session: `thread overflow`, `crash null`, `crash overflow`). Next: priorities?
+
+## License
+
+MIT (see [LICENSE](LICENSE)): use it for anything; it comes as is, with no warranty. A hobby
+project shared for whoever finds it interesting; no support promised. The crates in `vendor/`
+are third-party code under their own licenses (see each crate's directory).
