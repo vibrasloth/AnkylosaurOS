@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AnkylosaurOS: a hobby kernel for the Soekris net4501</title>
+<meta name="description" content="A from-scratch Rust kernel for a 2001-era Soekris net4501 router board, written with Claude Opus 5.5 and tested on the real hardware.">
+<style>
+  :root {
+    --paper: #f6f3ec;
+    --ink: #22211f;
+    --muted: #615d55;
+    --rule: #d9d3c6;
+    --accent: #8a4b14;
+    --panel: #ece7db;
+    --term-bg: #1d1b18;
+    --term-ink: #e9d9b8;
+    --term-dim: #a69878;
+    --term-hi: #f2b45a;
+    --ok: #3f6f3a;
+    --wip: #8a6414;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #191816;
+      --ink: #e6e1d6;
+      --muted: #a39d90;
+      --rule: #38352f;
+      --accent: #e3a25a;
+      --panel: #23211e;
+      --term-bg: #0f0e0c;
+      --ok: #8cc47f;
+      --wip: #e0b45c;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 17px/1.6 Charter, "Bitstream Charter", "Iowan Old Style", Georgia, Cambria, serif;
+  }
+  main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+  code, pre, .mono, th, .tag {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  }
+  code { font-size: 0.86em; background: var(--panel); padding: 0.08em 0.3em; border-radius: 3px; }
+  a { color: var(--accent); text-underline-offset: 0.15em; }
+  h1, h2, h3 { line-height: 1.2; font-weight: 700; }
+  h1 { font-size: 2.4rem; margin: 0 0 0.4rem; letter-spacing: -0.01em; }
+  h2 {
+    font-size: 1.35rem; margin: 3rem 0 0.8rem; padding-top: 0.9rem;
+    border-top: 1px solid var(--rule);
+  }
+  h3 { font-size: 1.05rem; margin: 1.6rem 0 0.4rem; }
+  .kicker {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.78rem;
+    letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); margin: 0 0 0.6rem;
+  }
+  .lede { font-size: 1.15rem; color: var(--muted); margin: 0 0 1.6rem; }
+  .note {
+    background: var(--panel); border-left: 3px solid var(--accent);
+    padding: 0.9rem 1.1rem; border-radius: 0 4px 4px 0; margin: 1.6rem 0;
+  }
+  .note p { margin: 0.3rem 0; }
+  .links { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.95rem; margin: 0; padding: 0; list-style: none; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.95rem; margin: 0.8rem 0 0.4rem; }
+  th, td { text-align: left; vertical-align: top; padding: 0.42rem 0.6rem 0.42rem 0; border-bottom: 1px solid var(--rule); }
+  th { font-size: 0.8rem; font-weight: 600; color: var(--muted); width: 8.5rem; padding-top: 0.55rem; }
+  ul.features { padding-left: 1.1rem; }
+  ul.features li { margin: 0.25rem 0; }
+  pre {
+    background: var(--term-bg); color: var(--term-ink); font-size: 0.8rem; line-height: 1.45;
+    padding: 1rem 1.1rem; border-radius: 6px; overflow-x: auto; margin: 0.8rem 0;
+  }
+  pre .p { color: var(--term-hi); }
+  pre .d { color: var(--term-dim); }
+  pre .e { color: #ff9b7a; }
+  .caption { font-size: 0.88rem; color: var(--muted); margin-top: -0.3rem; }
+  ol.roadmap { list-style: none; padding: 0; margin: 0.8rem 0; }
+  ol.roadmap li { display: grid; grid-template-columns: 4.6rem 1fr; gap: 0.6rem; padding: 0.35rem 0; border-bottom: 1px solid var(--rule); }
+  .tag { font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; padding-top: 0.25rem; }
+  .tag.ok { color: var(--ok); }
+  .tag.wip { color: var(--wip); }
+  footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule); font-size: 0.88rem; color: var(--muted); }
+  @media (max-width: 30rem) {
+    body { font-size: 16px; }
+    h1 { font-size: 1.9rem; }
+    th { width: 6.5rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <p class="kicker">Hobby operating system · Rust · i486</p>
+  <h1>AnkylosaurOS</h1>
+  <p class="lede">A from-scratch kernel for the Soekris net4501, a small router board from
+  around 2001 with a 133&nbsp;MHz 486-class CPU and no screen at all, only a serial port.</p>
+  <ul class="links">
+    <li><a href="https://github.com/vibrasloth/AnkylosaurOS">Source on GitHub</a></li>
+    <li><a href="#build">Try it in QEMU</a></li>
+    <li><a href="#status">What works</a></li>
+  </ul>
+</header>
+
+<div class="note">
+  <p><strong>A hobby project.</strong> This is a hobby OS, built to learn and tinker. It's not
+  a router, a product or anything you should depend on.</p>
+  <p>It's being written with <strong>Claude Opus 5.5</strong>, and it's tested on a real
+  net4501. Features marked as verified were run on the actual board, not just in an emulator.</p>
+</div>
+
+<h2 id="soekris">The Soekris boards</h2>
+<p>Soekris Engineering was a small company in the Santa Cruz area of California, founded by
+Danish engineer Søren Kristensen. It made compact, low-power x86 boards meant to become
+firewalls, routers, VPN endpoints and wireless access points: bare boards or small aluminum
+cases with several Ethernet ports, a CompactFlash slot for storage, a serial console and no
+video output.</p>
+<p>The net4501 was one of the early ones. Owners were already booting it in mid-2001, and it
+became a favorite of people running FreeBSD, OpenBSD, NetBSD and embedded Linux on their own
+network gear. Firewall distributions such as m0n0wall, which arrived in 2003, shipped images made
+specifically for it. Faster boards followed over the years, including the net4801, net5501 and
+net6501. Soekris suspended its US operations in April 2017.</p>
+<p>The boards were built to run for years in a closet, so many still work today. That makes
+them a good target for a hobby kernel: real, period hardware that's simple enough to understand
+completely, with a serial port to talk to it and a watchdog to reset it when something goes wrong.</p>
+
+<h2 id="board">The net4501</h2>
+<table>
+  <tr><th>CPU</th><td>AMD Élan SC520: an Am5x86 core (486-class) at 133&nbsp;MHz, with an x87 FPU but no TSC, CMOV or CMPXCHG8B</td></tr>
+  <tr><th>Memory</th><td>64&nbsp;MB SDRAM</td></tr>
+  <tr><th>Network</th><td>3× National Semiconductor DP83816A 10/100 Ethernet</td></tr>
+  <tr><th>Storage</th><td>CompactFlash socket in true-IDE mode</td></tr>
+  <tr><th>Console</th><td>COM1 serial port; no video at all</td></tr>
+  <tr><th>Firmware</th><td>comBIOS, which boots from the CF card or over the network (PXE)</td></tr>
+  <tr><th>Extras</th><td>The SC520's on-chip watchdog, GPIO pins, timers and an error LED</td></tr>
+</table>
+
+<h2 id="kernel">AnkylosaurOS</h2>
+<p>AnkylosaurOS is about 8,700 lines of <code>no_std</code> Rust, with no C and no bootloader of
+its own. A Multiboot loader (PXELINUX over the network, or SYSLINUX from the CF card) loads it
+at 1&nbsp;MiB, and from there everything is its own: memory management, interrupts, a thread
+scheduler, drivers, a TCP/IP stack (the <a href="https://github.com/smoltcp-rs/smoltcp">smoltcp</a>
+crate) and a shell.</p>
+
+<h3>What it does</h3>
+<ul class="features">
+  <li><strong>CPU and memory:</strong> GDT/IDT, exceptions with register dumps, paging (identity-mapped, kernel code read-only, guard pages under every stack), frame allocator, its own heap.</li>
+  <li><strong>Threads:</strong> preemptive round-robin scheduler with 10&nbsp;ms slices, wait queues and timed sleep. About 4&nbsp;µs per context switch on the board.</li>
+  <li><strong>Fault isolation:</strong> a thread that crashes, overflows its stack or panics is killed on its own when that's safe, and a crashed shell is replaced with a new one.</li>
+  <li><strong>SC520 hardware:</strong> watchdog, error LED, GPIO, timers, reset cause, all read through the chip's memory-mapped registers.</li>
+  <li><strong>Network:</strong> a driver for the DP83816A (and the PCnet NIC QEMU emulates); DHCP or static IPv4; ping; a small HTTP status page.</li>
+  <li><strong>Remote shell:</strong> telnet on port 23, with a separate shell thread for each session next to the serial one.</li>
+  <li><strong>Storage:</strong> ATA PIO driver for the CF card, read-only FAT12/16/32 with long file names, a config file.</li>
+  <li><strong>Self-update:</strong> <code>install</code> downloads a new disk image over HTTP and writes it to the CF card (about 4.9&nbsp;MB/s on the board).</li>
+  <li><strong>Shell:</strong> line editor with history and tab completion, plus commands to poke at memory, I/O ports, PCI, NICs and threads, and to crash things on purpose.</li>
+</ul>
+
+<h3>A session</h3>
+<p>Booting in QEMU, listing threads, then crashing the shell on purpose. The fault kills only
+the shell's thread, and a new shell takes its place:</p>
+<pre><span class="d">AnkylosaurOS 0.1.0 for Soekris net4501 (AMD Elan SC520)
+(qemu build)</span>
+memory: 32252 KiB usable, 27056 KiB free, paging on, heap 4096 KiB @ 0xd0000000
+cpu: gdt/idt loaded, pic remapped, pit 100 Hz (clock 1193182 Hz), interrupts on
+sched: preemptive round robin, 10 ms slices, 32 KiB thread stacks
+serial console: COM1 @ 19200 baud, irq 4
+fs: mounted hda1 Fat16, label 'ANKYLO', 2048-byte clusters, 15 MiB (read-only)
+eth0: Am79C970A PCnet-PCI II at io 0xc000 irq 11, mac 52:54:00:12:34:56
+net: eth0 up, requesting DHCP lease; http on port 80, telnet on port 23
+net: eth0 dhcp: 10.0.2.15/24 gw 10.0.2.2
+<span class="p">ankylo&gt;</span> ps
+  ID NAME         TTY  STATE   CPU ms  SWITCHES  STACK used/size
+   0 main           0  run          0        27   2016 / 64 KiB
+   1 idle           0  ready     4890        25    256 / 32 KiB
+   2 net            0  sleep        0         5   2360 / 32 KiB
+<span class="p">ankylo&gt;</span> crash null
+
+<span class="e">*** EXCEPTION 14: Page Fault (#PF)  err=0x00000000</span>
+kernel read of 0x00000000 (page not present): null pointer dereference
+EIP=0010133d CS=0008 EFLAGS=00010246
+<span class="d">...</span>
+killed thread 0 (main) on tty0; a new shell runs on COM1.
+type 'help' for commands; arrows/history/tab completion work.
+<span class="p">ankylo&gt;</span> uptime
+up 0d 00:00:08.390</pre>
+<p class="caption">Shortened slightly. On the board the same session runs over a 19200-baud
+serial line or telnet.</p>
+
+<h2 id="build">Build and run</h2>
+<p>You need Rust through <code>rustup</code> (the repo pins its own nightly toolchain) and
+<code>qemu-system-i386</code>. All dependencies are vendored in the repo, so it builds offline.</p>
+<pre><span class="d"># boot it in QEMU (a 486 CPU, 32 MB, three emulated NICs); Ctrl-A X quits</span>
+cargo qemu
+
+<span class="d"># the build for the real board</span>
+cargo build --release</pre>
+<p>In QEMU, the HTTP status page is forwarded to <code>localhost:4501</code> and telnet to
+<code>localhost:4523</code>. Type <code>help</code> in the shell for the commands. The
+<a href="https://github.com/vibrasloth/AnkylosaurOS#readme">README</a> covers the rest: booting
+the real board over PXE, building a bootable CF image and updating it over the network.</p>
+
+<h2 id="status">Status</h2>
+<ol class="roadmap">
+  <li><span class="tag ok">done</span><span>Multiboot entry, serial console, GDT/IDT, exceptions, PIC and timer</span></li>
+  <li><span class="tag ok">done</span><span>Physical memory, paging and heap</span></li>
+  <li><span class="tag ok">done</span><span>SC520 watchdog, LED, GPIO, timers and reset (verified on the board)</span></li>
+  <li><span class="tag ok">done</span><span>Shell with line editor, history and completion</span></li>
+  <li><span class="tag ok">done</span><span>PCI and NIC drivers: DP83816A on the board, PCnet in QEMU</span></li>
+  <li><span class="tag ok">done</span><span>Networking: DHCP, ping both ways, HTTP status page</span></li>
+  <li><span class="tag ok">done</span><span>CF card: ATA driver, FAT file systems, bootable image (verified on the board)</span></li>
+  <li><span class="tag ok">done</span><span>Updating the CF card over the network (verified on the board)</span></li>
+  <li><span class="tag ok">done</span><span>Telnet console with a shell per session (verified on the board)</span></li>
+  <li><span class="tag wip">ongoing</span><span>Kernel threads: preemptive scheduler, wait queues, a network thread and fault isolation are done; thread priorities may come next</span></li>
+</ol>
+
+<footer>
+  <p>AnkylosaurOS is a hobby project shared as is: MIT licensed, no warranty and no support
+  promised. Soekris and net4501 are names of Soekris Engineering; this project isn't affiliated
+  with them.</p>
+</footer>
+
+</main>
+</body>
+</html>

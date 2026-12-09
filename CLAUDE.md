@@ -256,4 +256,6 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Use `\n` in strings; the UART driver converts it to CRLF.
 
 ## Repo
+- `docs/` = the GitHub Pages site (index.html, self-contained, no external requests). Keep its
+  Status list in step with the README roadmap.
 - Remote: `ssh://git@gitlab.example.org/user/soekris.git` (private, branch `main`).
