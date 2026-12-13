@@ -6,6 +6,8 @@ compatibility promises: it's a hobby kernel.
 
 ## Unreleased
 
+- `tools/dist.py` builds reproducible kernel downloads from a version tag.
+
 ## 0.1.0 (2026-12-12)
 
 First tagged version. What's there:

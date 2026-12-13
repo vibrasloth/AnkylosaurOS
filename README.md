@@ -170,6 +170,11 @@ up when a roadmap item is done. Builds between releases report `-dev` (`version`
 banner, the web page). `tools/release.py X.Y.Z` runs the tests, dates the changelog, commits,
 tags, and moves `main` to the next `-dev` version.
 
+`tools/dist.py vX.Y.Z` builds the download for a release from its tag: both kernels (board and
+QEMU) with the license texts, in `target/dist/vX.Y.Z/`. The build is reproducible: running it on
+the same tag gives the same SHA-256. There's no prebuilt CF card image, because it would contain
+SYSLINUX (GPL); make one with `tools/mkimage.sh <ankylo-board.elf>`.
+
 ## Roadmap
 
 1. ✅ Multiboot entry, 16550 serial console, `println!`

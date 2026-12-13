@@ -265,6 +265,10 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   makes a release (tests, commit, annotated tag, next `-dev`); only when the user asks. Never
   move a tag that was pushed. Don't cite commit hashes in the changelog or docs: the public
   copy of the repo has different ones.
+- Downloads: `tools/dist.py vX.Y.Z` (docstring has the details) builds from the tag with
+  `--remap-path-prefix` and refuses to write anything containing the home path, user or host
+  name. Never publish a binary built any other way: plain builds embed `$HOME` in panic
+  locations, even stripped. Kernels only; a CF image would carry SYSLINUX's GPL obligations.
 - `docs/` = the GitHub Pages site (index.html, self-contained, no external requests). Keep its
   Status list in step with the README roadmap.
 - Remote: `ssh://git@gitlab.example.org/user/soekris.git` (private, branch `main`).
