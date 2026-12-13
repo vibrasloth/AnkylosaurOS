@@ -25,7 +25,11 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   (`-cpu 486 -m 32`, 3× pcnet NICs with option ROMs disabled). Exit QEMU with Ctrl-A X.
 - `DEBUG=1 cargo qemu` → QEMU waits for gdb on :1234. Resolve dumped EIPs with
   `addr2line -fe target/i486-none/debug/ankylosauros <eip>`.
-- Non-interactive QEMU check (for verifying changes): pipe input and use a timeout, write output
+- **Run `tools/test.py` after every change** (builds, then ~10 s of QEMU boots; exit 0 = pass;
+  details in the script's docstring). Add a check there for each new command or behavior. It
+  waits for the prompt `ankylo> `, so keep that and the messages it matches stable (or update
+  both). Board-only parts (DP83816A, SC520 MMCR) still need the real board.
+- Non-interactive QEMU check (for verifying changes by hand): pipe input and use a timeout, write output
   to a file, strip `\r` and ANSI codes, e.g.
   `(sleep 3) | timeout 5 tools/qemu-run.sh target/i486-none/debug/ankylosauros > log 2>&1`.
 - PXE path: `tools/pxe/mkroot.sh` → `target/tftp/`; `tools/pxe/qemu-test.sh` tests it in QEMU;

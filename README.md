@@ -11,6 +11,13 @@ DEBUG=1 cargo qemu   # waits for gdb: gdb -ex 'target remote :1234' target/i486-
 cargo build --release   # board build (Élan PIT clock, real SC520 hardware)
 ```
 
+Tests: `tools/test.py` builds the kernel, boots it in QEMU several times (with FAT12/16/32
+test disks it makes itself) and drives the shell over the serial console. It covers boot,
+memory, threads, files, ping/HTTP/telnet, and fault recovery (each `crash` kind must recover or
+must halt). About 10 s after the build. `-k main` runs one boot, `--release` tests the optimized
+build, `-v` shows the consoles; logs go to `target/test-logs/`. It can't replace the board:
+the DP83816A and SC520 aren't emulated.
+
 Toolchain is pinned nightly (`rust-toolchain.toml`). The custom target `i486-none.json` targets
 a 486 CPU with no MMX/SSE, soft-float and 32-bit max atomics (the Élan has no CMPXCHG8B).
 
