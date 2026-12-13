@@ -163,6 +163,13 @@ The board will outlive today's tools, so the build doesn't depend on them stayin
   each release. Restore instructions are at the top of the script. `mkimage.sh` and
   `pxe/mkroot.sh` take `SYSLINUX=<dir>` to use the archived boot files.
 
+## Versions
+
+`MAJOR.MINOR.PATCH`, tagged `vX.Y.Z`; what changed is in [CHANGELOG.md](CHANGELOG.md). MINOR goes
+up when a roadmap item is done. Builds between releases report `-dev` (`version`, the boot
+banner, the web page). `tools/release.py X.Y.Z` runs the tests, dates the changelog, commits,
+tags, and moves `main` to the next `-dev` version.
+
 ## Roadmap
 
 1. ✅ Multiboot entry, 16550 serial console, `println!`

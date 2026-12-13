@@ -273,7 +273,9 @@ def main_boot(k, files):
         check(f"banner: {want}", want in banner)
 
     out = k.cmd("version")
-    check("version", "AnkylosaurOS" in out, out)
+    with open(os.path.join(ROOT, "Cargo.toml")) as f:
+        want = re.search(r'^version = "([^"]+)"', f.read(), re.M).group(1)
+    check(f"version is {want}", f"AnkylosaurOS {want} (" in out, out)
     out = k.cmd("help")
     check("help lists commands", all(c in out for c in ["crash", "thread", "crc32", "ping"]), out[:200])
     out = k.cmd("heaptest", 20)

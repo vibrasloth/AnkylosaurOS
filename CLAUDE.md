@@ -260,6 +260,11 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 - Use `\n` in strings; the UART driver converts it to CRLF.
 
 ## Repo
+- Versions: `Cargo.toml` is the only source (`CARGO_PKG_VERSION` everywhere else). Add a line
+  under "Unreleased" in CHANGELOG.md with every user-visible change. `tools/release.py X.Y.Z`
+  makes a release (tests, commit, annotated tag, next `-dev`); only when the user asks. Never
+  move a tag that was pushed. Don't cite commit hashes in the changelog or docs: the public
+  copy of the repo has different ones.
 - `docs/` = the GitHub Pages site (index.html, self-contained, no external requests). Keep its
   Status list in step with the README roadmap.
 - Remote: `ssh://git@gitlab.example.org/user/soekris.git` (private, branch `main`).
