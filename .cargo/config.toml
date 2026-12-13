@@ -12,7 +12,9 @@ runner = "tools/qemu-run.sh"
 
 [alias]
 # `cargo qemu` = run in QEMU with the qemu feature (standard PC timer clock, SC520 stubs).
-qemu = "run --features qemu"
+# QEMU builds go to their own target dir: target/i486-none/release is only ever the board build
+# (tools/mkimage.sh and tools/pxe/mkroot.sh take the kernel from there).
+qemu = "run --features qemu --target-dir target/qemu"
 
 # Build entirely from vendor/ (our deps + the standard library's, for build-std), so the
 # kernel still builds offline / after crates.io changes. Regenerate with tools/vendor.sh.

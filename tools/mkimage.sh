@@ -31,6 +31,10 @@ OFFSET=$((START * 512))
 PART_SECTORS=$((TOTAL - START))
 
 [[ -f "$KERNEL" ]] || { echo "kernel not found: $KERNEL (run cargo build --release)" >&2; exit 1; }
+# A QEMU build (--features qemu) has the SC520 code stubbed out and the wrong timer clock.
+if grep -aq '(qemu build)' "$KERNEL"; then
+    echo "$KERNEL is a QEMU build, not for the board (run cargo build --release)" >&2; exit 1
+fi
 
 rm -f "$IMG"
 truncate -s $((TOTAL * 512)) "$IMG"

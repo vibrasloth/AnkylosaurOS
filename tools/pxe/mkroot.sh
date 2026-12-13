@@ -9,6 +9,10 @@ ROOT=target/tftp
 SYSLINUX="${SYSLINUX:-/usr/lib/syslinux/bios}"
 
 [[ -f "$KERNEL" ]] || { echo "kernel not found: $KERNEL (run cargo build --release)" >&2; exit 1; }
+# A QEMU build (--features qemu) has the SC520 code stubbed out and the wrong timer clock.
+if grep -aq '(qemu build)' "$KERNEL"; then
+    echo "$KERNEL is a QEMU build, not for the board (run cargo build --release)" >&2; exit 1
+fi
 
 mkdir -p "$ROOT/pxelinux.cfg"
 cp "$SYSLINUX"/{pxelinux.0,ldlinux.c32,mboot.c32,libcom32.c32} "$ROOT/"

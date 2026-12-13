@@ -423,19 +423,17 @@ def main():
             sys.exit(f"missing tool: {tool}")
 
     profile = "release" if a.release else "debug"
-    qemu_elf = os.path.join(ROOT, "target", "i486-none", profile, "ankylosauros")
-    qemu_build = ["cargo", "build", "--offline", "--features", "qemu"] + (["--release"] if a.release else [])
+    # QEMU builds live in target/qemu (like `cargo qemu`), so they never replace the board
+    # build in target/i486-none/release, which the image scripts pick up.
+    qemu_elf = os.path.join(ROOT, "target", "qemu", "i486-none", profile, "ankylosauros")
+    qemu_build = (["cargo", "build", "--offline", "--features", "qemu", "--target-dir", "target/qemu"]
+                  + (["--release"] if a.release else []))
     board_build = ["cargo", "build", "--offline", "--release"]
-    board_elf = os.path.join(ROOT, "target", "i486-none", "release", "ankylosauros")
-    # The board and release-QEMU builds share target/.../release: build the board one first
-    # and keep a copy, then the build under test.
+    board_copy = os.path.join(ROOT, "target", "i486-none", "release", "ankylosauros")
     with tempfile.TemporaryDirectory() as tmp:
         if not a.no_build:
             print("building the board build and the", profile, "QEMU build ...")
             subprocess.run(board_build, cwd=ROOT, check=True)
-        board_copy = os.path.join(tmp, "board.elf")
-        shutil.copy(board_elf, board_copy)
-        if not a.no_build:
             subprocess.run(qemu_build, cwd=ROOT, check=True)
 
         print("static checks")

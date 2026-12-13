@@ -7,7 +7,7 @@ A from-scratch Rust kernel for the **Soekris net4501**: AMD Élan SC520 (486-cla
 
 ```sh
 cargo qemu           # QEMU build (PC timer clock, SC520 stubs) booted in QEMU; Ctrl-A X to quit
-DEBUG=1 cargo qemu   # waits for gdb: gdb -ex 'target remote :1234' target/i486-none/debug/ankylosauros
+DEBUG=1 cargo qemu   # waits for gdb: gdb -ex 'target remote :1234' target/qemu/i486-none/debug/ankylosauros
 cargo build --release   # board build (Élan PIT clock, real SC520 hardware)
 ```
 

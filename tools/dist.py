@@ -151,9 +151,11 @@ def main():
             check_private(name, data, name.endswith(".elf"))
         print("no private data found", flush=True)
 
-        # With --no-build, test.py takes the QEMU kernel from debug/ and the board one from release/.
-        for profile, elf in [("debug", qemu), ("release", board)]:
-            d = os.path.join(src, "target", "i486-none", profile)
+        # With --no-build, test.py takes the board kernel from target/i486-none/release and the
+        # QEMU one from target/qemu/i486-none/debug (from target/i486-none/debug up to 0.1.0).
+        for path, elf in [("i486-none/release", board), ("qemu/i486-none/debug", qemu),
+                          ("i486-none/debug", qemu)]:
+            d = os.path.join(src, "target", path)
             os.makedirs(d)
             shutil.copy(elf, os.path.join(d, "ankylosauros"))
         run(os.path.join(src, "tools", "test.py"), "--no-build", cwd=src)

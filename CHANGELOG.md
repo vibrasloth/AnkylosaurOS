@@ -6,6 +6,8 @@ compatibility promises: it's a hobby kernel.
 
 ## Unreleased
 
+- QEMU builds go to `target/qemu`, and the CF image and PXE scripts refuse QEMU kernels (a
+  QEMU kernel could end up in a board image).
 - `tools/dist.py` builds reproducible kernel downloads from a version tag.
 
 ## 0.1.0 (2026-12-12)

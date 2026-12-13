@@ -21,17 +21,21 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
 ## Build / run
 - Default build (`cargo build --release`) = **board** build. `--features qemu` = QEMU build
   (PC-standard PIT clock 1193182 Hz vs Élan 1189200 Hz; SC520-only code stubbed).
+- QEMU builds go to `--target-dir target/qemu` (`cargo qemu`, tools/test.py), so
+  `target/i486-none/release` only ever holds the board build. Never build `--features qemu`
+  into the default target dir: a release QEMU build there once ended up in a CF image for the
+  board (no watchdog, wrong clock). mkimage.sh and pxe/mkroot.sh now refuse QEMU kernels.
 - `cargo qemu` (alias for `run --features qemu`) boots in QEMU via `tools/qemu-run.sh`
   (`-cpu 486 -m 32`, 3× pcnet NICs with option ROMs disabled). Exit QEMU with Ctrl-A X.
 - `DEBUG=1 cargo qemu` → QEMU waits for gdb on :1234. Resolve dumped EIPs with
-  `addr2line -fe target/i486-none/debug/ankylosauros <eip>`.
+  `addr2line -fe target/qemu/i486-none/debug/ankylosauros <eip>`.
 - **Run `tools/test.py` after every change** (builds, then ~10 s of QEMU boots; exit 0 = pass;
   details in the script's docstring). Add a check there for each new command or behavior. It
   waits for the prompt `ankylo> `, so keep that and the messages it matches stable (or update
   both). Board-only parts (DP83816A, SC520 MMCR) still need the real board.
 - Non-interactive QEMU check (for verifying changes by hand): pipe input and use a timeout, write output
   to a file, strip `\r` and ANSI codes, e.g.
-  `(sleep 3) | timeout 5 tools/qemu-run.sh target/i486-none/debug/ankylosauros > log 2>&1`.
+  `(sleep 3) | timeout 5 tools/qemu-run.sh target/qemu/i486-none/debug/ankylosauros > log 2>&1`.
 - PXE path: `tools/pxe/mkroot.sh` → `target/tftp/`; `tools/pxe/qemu-test.sh` tests it in QEMU;
   `sudo tools/pxe/serve.sh proxy|direct <iface>` serves the real board (needs the user — sudo).
 
@@ -43,7 +47,7 @@ See README.md for the user-facing workflow and the roadmap (keep its checklist u
   alloc) with `compiler-builtins-mem`.
 - `build.rs` passes `-Tlinker.ld`. Kernel loads at 1 MiB; `.multiboot` must stay first in `.text`.
 - After changing codegen-related settings, verify no non-486 instructions slipped in:
-  `objdump -d target/i486-none/debug/ankylosauros | grep -E '\b(cmov|rdtsc|cmpxchg8b|cpuid|xmm)'`
+  `objdump -d target/qemu/i486-none/debug/ankylosauros | grep -E '\b(cmov|rdtsc|cmpxchg8b|cpuid|xmm)'`
   must print nothing.
 - Toolchain is pinned to `nightly-2026-11-19`; all crates (incl. std's, for build-std) are
   vendored in `vendor/` and `.cargo/config.toml` replaces crates.io with it. Adding or bumping a
