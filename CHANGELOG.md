@@ -4,7 +4,7 @@ Versions are `MAJOR.MINOR.PATCH`: MINOR goes up when a roadmap item (or somethin
 is done, PATCH for fixes to a release. Builds between releases say `-dev`. There are no
 compatibility promises: it's a hobby kernel.
 
-## Unreleased
+## 0.1.0 (2026-12-12)
 
 First tagged version. What's there:
 
